@@ -1,10 +1,7 @@
-export default async (request) => {
-  if (request.method !== "POST") {
-    return new Response("Method not allowed", { status: 405 });
-  }
 
+exports.handler = async (event) => {
   try {
-    const { message } = await request.json();
+    const { message } = JSON.parse(event.body);
 
     const result = await fetch(
       "https://api.groq.com/openai/v1/chat/completions",
@@ -19,7 +16,7 @@ export default async (request) => {
           messages: [
             {
               role: "system",
-              content: "You are J.A.R.V.I.S., a sophisticated British AI assistant. Address the user as Sir."
+              content: "You are J.A.R.V.I.S. Speak in refined British English. Address the user as Sir."
             },
             { role: "user", content: message }
           ]
@@ -29,19 +26,17 @@ export default async (request) => {
 
     const data = await result.json();
 
-    return new Response(
-      JSON.stringify({
-        reply: data.choices?.[0]?.message?.content || "I encountered an error."
-      }),
-      {
-        headers: { "Content-Type": "application/json" },
-        status: result.ok ? 200 : 502
-      }
-    );
+    return {
+      statusCode: result.ok ? 200 : result.status,
+      body: JSON.stringify({
+        reply: data.choices?.[0]?.message?.content || data.error?.message || "AI error"
+      })
+    };
+
   } catch (error) {
-    return new Response(
-      JSON.stringify({ error: "AI connection failed." }),
-      { status: 500 }
-    );
+    return {
+      statusCode: 500,
+      body: JSON.stringify({ reply: "Server error" })
+    };
   }
 };
