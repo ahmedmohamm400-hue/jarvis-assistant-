@@ -1,32 +1,156 @@
+const $ = id => document.getElementById(id);
+const input = $("message"), send = $("send"), chat = $("chat"), chips = $("chips");
+const voiceBtn = $("voice"), statusEl = $("status");
+const KEY = "jarvis-history";
 
-const input = document.getElementById("message");
-const response = document.getElementById("response");
-const send = document.getElementById("send");
+let history = load();
+let voice = false;
+let busy = false;
 
-async function talk() {
-  const message = input.value.trim();
-  if (!message) return;
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    return Array.isArray(saved) ? saved : [];
+  } catch { return []; }
+}
 
-  response.textContent = "Thinking...";
+function save() {
+  history = history.slice(-40);
+  try { localStorage.setItem(KEY, JSON.stringify(history)); } catch {}
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  const part = hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
+  return `Good ${part}, Sir. How may I assist you?`;
+}
+
+function bubble(text, type) {
+  const el = document.createElement("div");
+  el.className = `msg ${type}`;
+  el.textContent = text;
+  if (type === "assistant") {
+    const copy = document.createElement("button");
+    copy.className = "copy";
+    copy.textContent = "Copy";
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+      catch { copy.textContent = "Copy failed"; }
+    };
+    el.append(copy);
+  }
+  chat.append(el);
+  chat.scrollTop = chat.scrollHeight;
+  return el;
+}
+
+function render() {
+  chat.textContent = "";
+  if (!history.length) bubble(greeting(), "assistant");
+  history.forEach(m => bubble(m.content, m.role));
+  chips.hidden = history.length > 0;
+}
+
+function speak(text) {
+  if (!voice || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const speech = new SpeechSynthesisUtterance(text);
+  speech.lang = "en-GB";
+  const british = speechSynthesis.getVoices().find(v => v.lang === "en-GB");
+  if (british) speech.voice = british;
+  speechSynthesis.speak(speech);
+}
+
+function setBusy(value) {
+  busy = value;
+  send.disabled = value;
+  $("clear").disabled = value;
+  document.body.classList.toggle("thinking", value);
+}
+
+async function talk(retryText) {
+  const message = (retryText || input.value).trim();
+  if (!message || busy) return;
+
+  chat.querySelectorAll(".error").forEach(e => e.remove());
+  chips.hidden = true;
+  input.value = "";
+  setBusy(true);
+  const mine = bubble(message, "user");
+  const waiting = bubble("Thinking", "assistant pending");
+
+  // iPhone only allows speech that starts from a tap
+  if (voice && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
 
   try {
     const result = await fetch("/.netlify/functions/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message })
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({
+        message,
+        history: history.slice(-10),
+        time: new Date().toString()
+      })
     });
-
-    const data = await result.json();
-    response.textContent = data.reply || "Something went wrong.";
-  } catch {
-    response.textContent = "Connection error.";
+    const data = await result.json().catch(() => ({}));
+    if (!result.ok || !data.reply) {
+      throw new Error(data.reply || `Server problem (${result.status}).`);
+    }
+    waiting.remove();
+    history.push({ role: "user", content: message }, { role: "assistant", content: data.reply });
+    save();
+    bubble(data.reply, "assistant");
+    speak(data.reply);
+  } catch (error) {
+    waiting.remove();
+    mine.remove();
+    const reason = error.name === "TimeoutError" ? "That took too long, Sir."
+      : !navigator.onLine ? "You appear to be offline."
+      : error.name === "TypeError" ? "I could not reach the server."
+      : error.message;
+    const box = bubble(reason, "error");
+    const retry = document.createElement("button");
+    retry.className = "copy";
+    retry.textContent = "Retry";
+    retry.onclick = () => talk(message);
+    box.append(retry);
+  } finally {
+    setBusy(false);
   }
-
-  input.value = "";
 }
 
-send.addEventListener("click", talk);
-
+send.addEventListener("click", () => talk());
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter") talk();
+  if (event.key === "Enter" && !event.isComposing) talk();
 });
+chips.addEventListener("click", event => {
+  if (event.target.tagName === "BUTTON") talk(event.target.textContent);
+});
+
+voiceBtn.hidden = !window.speechSynthesis;
+voiceBtn.addEventListener("click", () => {
+  voice = !voice;
+  voiceBtn.textContent = voice ? "Voice on" : "Voice off";
+  voiceBtn.setAttribute("aria-pressed", voice);
+  if (voice) speak("Voice enabled, Sir.");
+  else speechSynthesis.cancel();
+});
+
+$("clear").addEventListener("click", () => {
+  if (!history.length) return;
+  if (!confirm("Clear the whole conversation?")) return;
+  history = [];
+  save();
+  window.speechSynthesis?.cancel();
+  render();
+});
+
+function online() {
+  statusEl.textContent = navigator.onLine ? "ONLINE" : "OFFLINE";
+}
+window.addEventListener("online", online);
+window.addEventListener("offline", online);
+
+online();
+render();

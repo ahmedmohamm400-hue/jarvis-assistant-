@@ -1,28 +1,38 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#050b16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Jarvis">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
   <title>J.A.R.V.I.S.</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main class="assistant">
-    <div class="status">J.A.R.V.I.S. ONLINE</div>
+  <main class="app">
+    <header>
+      <button id="voice" class="tool" aria-pressed="false">Voice off</button>
+      <div id="status" class="status">ONLINE</div>
+      <button id="clear" class="tool">Clear</button>
+    </header>
 
-    <div class="orb">
-      <div class="orb-inner"></div>
-    </div>
-
+    <div class="orb"><div class="orb-inner"></div></div>
     <h1>J.A.R.V.I.S.</h1>
 
-    <p id="response">
-      Good evening, Sir. How may I assist you?
-    </p>
+    <div id="chat" class="chat" aria-live="polite"></div>
+
+    <div id="chips" class="chips">
+      <button>Plan my day</button>
+      <button>Help me focus</button>
+      <button>Give me an idea</button>
+    </div>
 
     <div class="controls">
-      <input id="message" placeholder="Type a command...">
+      <input id="message" placeholder="Type a command..." maxlength="2000" enterkeyhint="send" autocomplete="off">
       <button id="send">SEND</button>
     </div>
   </main>
