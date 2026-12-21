@@ -23,7 +23,7 @@ function save() {
 function greeting() {
   const hour = new Date().getHours();
   const part = hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
-  return `Good ${part}, Sir. J.A.R.V.I.S. online, built by Miy. How may I assist?`;
+  return `Good ${part}, Sir. J.A.R.V.I.S. online, built by Ahmed. How may I assist?`;
 }
 
 function bubble(text, type) {
