@@ -104,7 +104,7 @@ const assistantModes = {
   listening: ['LISTENING', 'MICROPHONE ACTIVE · LISTENING'],
   thinking: ['THINKING', 'PROCESSING YOUR REQUEST'],
   speaking: ['SPEAKING', 'VOICE OUTPUT ACTIVE'],
-  researching: ['SEARCH OFFLINE', 'RESEARCH REQUESTED · LIVE SEARCH NOT CONNECTED'],
+  researching: ['RESEARCHING', 'LIVE WEB SEARCH · PARALLEL SEARCH'],
   responding: ['READY', 'RESPONSE READY'],
   alert: ['ATTENTION', 'A REMINDER NEEDS YOUR ATTENTION'],
   error: ['ATTENTION', 'CONNECTION ISSUE · CHECK THE RESPONSE']
@@ -336,11 +336,11 @@ async function talk(message) {
   setAssistantMode(
     researchRequested ? 'researching' : 'thinking',
     researchRequested
-      ? 'RESEARCH REQUESTED · LIVE WEB SEARCH IS NOT CONNECTED YET'
+      ? 'SEARCHING THE WEB · PARALLEL SEARCH'
       : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
   );
   setText('response', researchRequested
-    ? 'I’m preparing your research request, Sir. Live web search is not connected, so I will not present unverified results as researched facts.'
+    ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
     : 'One moment, Sir…');
 
   const controller = new AbortController();
