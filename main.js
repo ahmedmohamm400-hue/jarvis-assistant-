@@ -5,6 +5,7 @@ const KEY = "jarvis-history";
 
 let history = load();
 let voice = false;
+try { voice = localStorage.getItem("jarvis-voice") === "on"; } catch {}
 let busy = false;
 
 function load() {
@@ -22,7 +23,7 @@ function save() {
 function greeting() {
   const hour = new Date().getHours();
   const part = hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
-  return `Good ${part}, Sir. How may I assist you?`;
+  return `Good ${part}, Sir. J.A.R.V.I.S. online, built by Miy. How may I assist?`;
 }
 
 function bubble(text, type) {
@@ -56,8 +57,11 @@ function speak(text) {
   speechSynthesis.cancel();
   const speech = new SpeechSynthesisUtterance(text);
   speech.lang = "en-GB";
-  const british = speechSynthesis.getVoices().find(v => v.lang === "en-GB");
-  if (british) speech.voice = british;
+  const british = speechSynthesis.getVoices().filter(v => v.lang.replace("_", "-") === "en-GB");
+  const male = british.find(v => /daniel|arthur|male\b/i.test(v.name) && !/female/i.test(v.name));
+  if (male || british[0]) speech.voice = male || british[0];
+  speech.pitch = 0.85;
+  speech.rate = 1.05;
   speechSynthesis.speak(speech);
 }
 
@@ -131,6 +135,7 @@ chips.addEventListener("click", event => {
 voiceBtn.hidden = !window.speechSynthesis;
 voiceBtn.addEventListener("click", () => {
   voice = !voice;
+  try { localStorage.setItem("jarvis-voice", voice ? "on" : "off"); } catch {}
   voiceBtn.textContent = voice ? "Voice on" : "Voice off";
   voiceBtn.setAttribute("aria-pressed", voice);
   if (voice) speak("Voice enabled, Sir.");
@@ -151,6 +156,12 @@ function online() {
 }
 window.addEventListener("online", online);
 window.addEventListener("offline", online);
+
+if (voice && window.speechSynthesis) {
+  voiceBtn.textContent = "Voice on";
+  voiceBtn.setAttribute("aria-pressed", true);
+}
+window.speechSynthesis?.getVoices();
 
 online();
 render();
