@@ -1,32 +1,22 @@
-
-const input = document.getElementById("message");
-const response = document.getElementById("response");
-const send = document.getElementById("send");
-
-async function talk() {
-  const message = input.value.trim();
-  if (!message) return;
-
-  response.textContent = "Thinking...";
-
-  try {
-    const result = await fetch("/.netlify/functions/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message })
-    });
-
-    const data = await result.json();
-    response.textContent = data.reply || "Something went wrong.";
-  } catch {
-    response.textContent = "Connection error.";
-  }
-
-  input.value = "";
-}
-
-send.addEventListener("click", talk);
-
-input.addEventListener("keydown", event => {
-  if (event.key === "Enter") talk();
-});
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(`jarvis_${key}`)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { localStorage.setItem(`jarvis_${key}`, JSON.stringify(value)); }
+};
+let memories = store.get('memories', []), tasks = store.get('tasks', []), transactions = store.get('transactions', []), reminders = store.get('reminders', []), speakReplies = false, lastReply = '';
+const money = n => new Intl.NumberFormat('en-DE', {style:'currency',currency:'EUR'}).format(n);
+const safe = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function updateClock(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});$('time-stat').textContent=$('clock').textContent;$('date-stat').textContent=d.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});$('greeting-time').textContent=d.getHours()<12?'morning':d.getHours()<18?'afternoon':'evening';}
+function render(){ $('memory-stat').textContent=memories.length;$('task-stat').textContent=tasks.filter(t=>!t.done).length;$('memory-list').innerHTML=memories.length?memories.map((m,i)=>`<li><span>${safe(m)}</span><button class="ghost" data-memory="${i}">Remove</button></li>`).join(''):'<li class="empty">No saved memories yet.</li>';$('task-list').innerHTML=tasks.length?tasks.map((t,i)=>`<li class="${t.done?'done':''}"><input class="task-check" type="checkbox" data-task="${i}" ${t.done?'checked':''}><span class="task-text">${safe(t.text)}</span><button class="ghost" data-delete-task="${i}">×</button></li>`).join(''):'<li class="empty">No tasks yet.</li>';
+ const balance=transactions.reduce((s,t)=>s+(t.type==='income'?t.amount:-t.amount),0);$('balance-stat').textContent=money(balance);$('finance-total').textContent=money(balance);$('finance-total').style.color=balance<0?'#e6bd70':'#73dfb0';$('finance-list').innerHTML=transactions.slice(-5).reverse().map(t=>`<li><span>${safe(t.label)} · ${t.type==='income'?'+':'−'}${money(t.amount)}</span><button class="ghost" data-delete-finance="${t.id}">×</button></li>`).join('')||'<li class="empty">No transactions recorded.</li>';$('reminder-list').innerHTML=reminders.map((r,i)=>`<li><span>${safe(r.text)} · ${new Date(r.at).toLocaleString()}</span><button class="ghost" data-delete-reminder="${i}">×</button></li>`).join('')||'<li class="empty">No reminders set.</li>';}
+function respond(text){$('response').textContent=text;lastReply=text;if(speakReplies&&'speechSynthesis'in window){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(text));}}
+async function talk(message){if(!message.trim())return;respond('One moment, Sir…');try{const res=await fetch('/.netlify/functions/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,memories:memories.slice(-20)})});const data=await res.json();if(!res.ok)throw new Error(data.reply||`Request failed (${res.status})`);respond(data.reply||'I could not produce a response.');}catch(e){respond(`I’m afraid the connection failed: ${e.message}`);} }
+$('chat-form').addEventListener('submit',e=>{e.preventDefault();const m=$('message').value.trim();$('message').value='';talk(m);});document.querySelectorAll('[data-prompt]').forEach(b=>b.addEventListener('click',()=>talk(b.dataset.prompt)));
+$('memory-form').addEventListener('submit',e=>{e.preventDefault();const v=$('memory-input').value.trim();if(!v)return;memories.push(v);store.set('memories',memories);$('memory-input').value='';render();});$('memory-list').addEventListener('click',e=>{const i=e.target.dataset.memory;if(i===undefined)return;memories.splice(Number(i),1);store.set('memories',memories);render();});
+$('task-form').addEventListener('submit',e=>{e.preventDefault();const v=$('task-input').value.trim();if(!v)return;tasks.push({text:v,done:false});store.set('tasks',tasks);$('task-input').value='';render();});$('task-list').addEventListener('change',e=>{if(e.target.dataset.task===undefined)return;tasks[Number(e.target.dataset.task)].done=e.target.checked;store.set('tasks',tasks);render();});$('task-list').addEventListener('click',e=>{const i=e.target.dataset.deleteTask;if(i===undefined)return;tasks.splice(Number(i),1);store.set('tasks',tasks);render();});
+$('finance-form').addEventListener('submit',e=>{e.preventDefault();const label=$('finance-label').value.trim(),amount=Number($('finance-amount').value);if(!label||!Number.isFinite(amount)||amount<=0)return;transactions.push({id:Date.now(),label,amount,type:$('finance-type').value});store.set('transactions',transactions);$('finance-label').value='';$('finance-amount').value='';render();});$('finance-list').addEventListener('click',e=>{const id=e.target.dataset.deleteFinance;if(!id)return;transactions=transactions.filter(t=>String(t.id)!==id);store.set('transactions',transactions);render();});
+$('calendar-form').addEventListener('submit',e=>{e.preventDefault();const title=$('event-title').value.trim(),start=new Date($('event-date').value);if(!title||Number.isNaN(start.getTime()))return;const end=new Date(start.getTime()+3600000),fmt=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');const ics=`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//JARVIS//Personal Assistant//EN\nBEGIN:VEVENT\nUID:${Date.now()}@jarvis.local\nDTSTAMP:${fmt(new Date())}\nDTSTART:${fmt(start)}\nDTEND:${fmt(end)}\nSUMMARY:${title.replace(/[\\,;]/g,'\\$&')}\nEND:VEVENT\nEND:VCALENDAR`;const url=URL.createObjectURL(new Blob([ics],{type:'text/calendar'})),a=document.createElement('a');a.href=url;a.download='jarvis-event.ics';a.click();URL.revokeObjectURL(url);$('calendar-message').textContent='Calendar file created. Open it to add the event to your calendar.';});
+$('briefing-button').addEventListener('click',()=>{const pending=tasks.filter(t=>!t.done),balance=transactions.reduce((s,t)=>s+(t.type==='income'?t.amount:-t.amount),0);$('briefing-output').textContent=`Good ${new Date().getHours()<12?'morning':new Date().getHours()<18?'afternoon':'evening'}, Sir.\n\nYou have ${pending.length} open task${pending.length===1?'':'s'}.${pending.length?'\n• '+pending.map(t=>t.text).join('\n• '):' Your task list is clear.'}\n\nYour tracked net balance is ${money(balance)}.\n\nWeather, email and live calendar feeds are not connected yet, so I have excluded them rather than inventing updates.`;});
+$('voice-toggle').addEventListener('click',()=>{speakReplies=!speakReplies;$('voice-toggle').textContent=`Speak replies: ${speakReplies?'On':'Off'}`;if(!speakReplies&&'speechSynthesis'in window)speechSynthesis.cancel();});$('speak-last').addEventListener('click',()=>{if(lastReply&&'speechSynthesis'in window)speechSynthesis.speak(new SpeechSynthesisUtterance(lastReply));});$('mic-button').addEventListener('click',()=>{const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){respond('Voice recognition is not supported by this browser.');return;}const rec=new SR();rec.lang='en-GB';rec.onstart=()=>respond('I’m listening, Sir.');rec.onresult=e=>{$('message').value=e.results[0][0].transcript;};rec.onerror=()=>respond('Voice input was unavailable. Please check microphone permission.');rec.onend=()=>{if($('message').value.trim())talk($('message').value.trim());};rec.start();});
+$('notification-permission').addEventListener('click',async()=>{if(!('Notification'in window)){respond('This browser does not support notifications.');return;}const p=await Notification.requestPermission();respond(p==='granted'?'Notifications enabled, Sir.':'Notifications were not enabled.');});$('reminder-form').addEventListener('submit',e=>{e.preventDefault();const text=$('reminder-text').value.trim(),at=new Date($('reminder-time').value);if(!text||Number.isNaN(at.getTime())||at<=new Date()){respond('Please choose a reminder time in the future.');return;}reminders.push({text,at:at.toISOString(),sent:false});store.set('reminders',reminders);$('reminder-text').value='';$('reminder-time').value='';render();});$('reminder-list').addEventListener('click',e=>{const i=e.target.dataset.deleteReminder;if(i===undefined)return;reminders.splice(Number(i),1);store.set('reminders',reminders);render();});setInterval(()=>{let changed=false;reminders.forEach(r=>{if(!r.sent&&new Date(r.at)<=new Date()){r.sent=true;changed=true;if('Notification'in window&&Notification.permission==='granted')new Notification('J.A.R.V.I.S. reminder',{body:r.text});else respond(`Reminder, Sir: ${r.text}`);}});if(changed){store.set('reminders',reminders);render();}},15000);
+updateClock();setInterval(updateClock,10000);render();
