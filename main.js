@@ -163,5 +163,28 @@ if (voice && window.speechSynthesis) {
 }
 window.speechSynthesis?.getVoices();
 
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Recognition) {
+  const mic = $("mic");
+  const listener = new Recognition();
+  let listening = false;
+  listener.lang = "en-GB";
+  listener.interimResults = false;
+  mic.hidden = false;
+  mic.onclick = () => {
+    if (listening) return listener.stop();
+    if (busy) return;
+    if (window.speechSynthesis) {
+      speechSynthesis.cancel();
+      if (voice) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    }
+    try { listener.start(); } catch {}
+  };
+  listener.onstart = () => { listening = true; mic.textContent = "⏹"; };
+  listener.onend = () => { listening = false; mic.textContent = "🎤"; };
+  listener.onresult = event => talk(event.results[0][0].transcript);
+  listener.onerror = () => bubble("I could not hear you, Sir. Check microphone access, or use the keyboard mic.", "error");
+}
+
 online();
 render();
