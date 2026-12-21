@@ -97,6 +97,41 @@ let chatPending = false;
 let recognition = null;
 let voiceInputPending = false;
 let reminderTimer = null;
+let assistantModeTimer = null;
+
+const assistantModes = {
+  idle: ['STANDBY', 'SYSTEM IDLE · STANDING BY'],
+  listening: ['LISTENING', 'MICROPHONE ACTIVE · LISTENING'],
+  thinking: ['THINKING', 'PROCESSING YOUR REQUEST'],
+  speaking: ['SPEAKING', 'VOICE OUTPUT ACTIVE'],
+  researching: ['SEARCH OFFLINE', 'RESEARCH REQUESTED · LIVE SEARCH NOT CONNECTED'],
+  responding: ['READY', 'RESPONSE READY'],
+  alert: ['ATTENTION', 'A REMINDER NEEDS YOUR ATTENTION'],
+  error: ['ATTENTION', 'CONNECTION ISSUE · CHECK THE RESPONSE']
+};
+
+function setAssistantMode(mode, detail = '') {
+  const safeMode = Object.hasOwn(assistantModes, mode) ? mode : 'idle';
+  const orb = $('assistant-orb');
+  if (orb) {
+    orb.dataset.mode = safeMode;
+    orb.classList.remove(...Object.keys(assistantModes).map((name) => `mode-${name}`));
+    orb.classList.add(`mode-${safeMode}`);
+  }
+  setText('orb-caption', assistantModes[safeMode][0]);
+  setText('assistant-activity', detail || assistantModes[safeMode][1]);
+  const systemStatus = $('system-status');
+  if (systemStatus) systemStatus.textContent = safeMode === 'idle' ? 'SYSTEM ONLINE' : assistantModes[safeMode][0].toUpperCase();
+}
+
+function returnToIdle(delay = 0) {
+  if (assistantModeTimer !== null) window.clearTimeout(assistantModeTimer);
+  assistantModeTimer = window.setTimeout(() => setAssistantMode('idle'), delay);
+}
+
+function isResearchRequest(message) {
+  return /\b(research|look\s*up|search|find\s+(?:out|sources|information)|latest|current\s+(?:news|price|version|information)|compare\s+(?:sources|studies|products)|what\s+happened\s+today)\b/i.test(message);
+}
 
 const currency = new Intl.NumberFormat('en-DE', {
   style: 'currency',
@@ -153,8 +188,11 @@ function respond(message) {
 
   lastReply = text;
   setText('response', text);
-
   if (speakReplies) speak(text);
+  else {
+    setAssistantMode('responding');
+    returnToIdle(1_100);
+  }
 }
 
 function speak(message) {
@@ -168,6 +206,9 @@ function speak(message) {
     const utterance = new SpeechSynthesisUtterance(message);
     utterance.lang = 'en-GB';
     utterance.rate = 0.98;
+    utterance.onstart = () => setAssistantMode('speaking');
+    utterance.onend = () => setAssistantMode('idle');
+    utterance.onerror = () => setAssistantMode('idle');
     window.speechSynthesis.speak(utterance);
   } catch (error) {
     console.warn('J.A.R.V.I.S. speech output failed.', error);
@@ -291,7 +332,16 @@ async function talk(message) {
   if (!prompt || chatPending) return;
 
   setChatBusy(true);
-  respond('One moment, Sir…');
+  const researchRequested = isResearchRequest(prompt);
+  setAssistantMode(
+    researchRequested ? 'researching' : 'thinking',
+    researchRequested
+      ? 'RESEARCH REQUESTED · LIVE WEB SEARCH IS NOT CONNECTED YET'
+      : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
+  );
+  setText('response', researchRequested
+    ? 'I’m preparing your research request, Sir. Live web search is not connected, so I will not present unverified results as researched facts.'
+    : 'One moment, Sir…');
 
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
@@ -327,6 +377,8 @@ async function talk(message) {
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
       respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
+      setAssistantMode('error');
+      returnToIdle(3_500);
     }
   } finally {
     window.clearTimeout(timeout);
@@ -510,6 +562,7 @@ bind('calendar-form', 'submit', (event) => {
 });
 
 bind('briefing-button', 'click', () => {
+  setAssistantMode('thinking', 'ASSEMBLING YOUR LOCAL DAILY BRIEFING');
   const now = new Date();
   const pending = state.tasks.filter((task) => !task.done);
   const dueReminders = state.reminders.filter((reminder) => !reminder.sent);
@@ -526,6 +579,8 @@ bind('briefing-button', 'click', () => {
     'briefing-output',
     `Good ${greeting}, Sir.\n\nYou have ${pending.length} open task${pending.length === 1 ? '' : 's'}.\n${taskSummary}\n\nYour tracked net balance is ${formatMoney(balance)}.${reminderSummary}\n\nWeather, email, live web research and synced calendar feeds are not connected, so I have excluded them rather than inventing updates.`
   );
+  setAssistantMode('responding', 'LOCAL BRIEFING PREPARED');
+  returnToIdle(1_400);
 });
 
 bind('voice-toggle', 'click', () => {
@@ -570,6 +625,7 @@ bind('mic-button', 'click', () => {
 
     recognition.onstart = () => {
       setText('mic-button', 'STOP');
+      setAssistantMode('listening');
       const button = $('mic-button');
       if (button) button.setAttribute('aria-pressed', 'true');
       respond('I’m listening, Sir.');
@@ -603,6 +659,8 @@ bind('mic-button', 'click', () => {
       if (shouldSend && transcript) {
         if (input) input.value = '';
         void talk(transcript);
+      } else {
+        setAssistantMode('idle');
       }
     };
 
@@ -678,6 +736,7 @@ function checkDueReminders() {
     if (reminder.sent || Date.parse(reminder.at) > now) return;
     reminder.sent = true;
     changed = true;
+    setAssistantMode('alert', `REMINDER · ${reminder.text}`);
 
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
@@ -705,6 +764,13 @@ function startReminderChecks() {
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) checkDueReminders();
+});
+
+bind('message', 'focus', () => {
+  if (!chatPending && !recognition) setAssistantMode('responding', 'COMMAND INPUT READY');
+});
+bind('message', 'blur', () => {
+  if (!chatPending && !recognition) setAssistantMode('idle');
 });
 
 window.addEventListener('pagehide', () => {

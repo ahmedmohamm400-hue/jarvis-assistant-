@@ -16,10 +16,11 @@
     <main id="home">
       <section class="hero panel">
         <div class="hero-copy"><p class="eyebrow">YOUR PERSONAL ASSISTANT</p><h1>Good <span id="greeting-time">evening</span>, Sir.</h1><p id="response" class="response" aria-live="polite">All systems are ready. What would you like me to do?</p>
+          <p id="assistant-activity" class="assistant-activity" aria-live="polite">SYSTEM IDLE · STANDING BY</p>
           <form id="chat-form" class="chat-form"><input id="message" autocomplete="off" placeholder="Give J.A.R.V.I.S. a command…" aria-label="Message JARVIS"><button type="submit" class="primary">SEND <span>↗</span></button><button type="button" id="mic-button" class="icon-button" aria-label="Start voice input" title="Voice input">MIC</button></form>
           <div class="quick-actions"><button data-prompt="Give me my daily briefing." class="quick">Daily briefing</button><button data-prompt="Help me plan my priorities today." class="quick">Plan my day</button><button data-prompt="Summarise my current tasks." class="quick">My tasks</button></div>
         </div>
-        <div class="orb-wrap" aria-hidden="true"><div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="orb-core"><span>J</span></div><div class="orb-caption">READY</div></div>
+        <div class="orb-wrap" id="assistant-orb" data-mode="idle" aria-hidden="true"><div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="orb-sweep"></div><div class="orb-core"><span>J</span></div><div class="orb-wave"><i></i><i></i><i></i><i></i><i></i></div><div class="orb-caption" id="orb-caption">STANDBY</div></div>
       </section>
       <section class="stats-grid">
         <article class="stat panel"><span class="stat-label">LOCAL TIME</span><strong id="time-stat">--:--</strong><small id="date-stat">Loading date</small></article>
