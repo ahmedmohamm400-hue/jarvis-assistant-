@@ -39,3 +39,18 @@ test("chat form and voice recognition dispatch to an implemented chat handler", 
   assert.match(js, /void talk\(transcript\)/);
   assert.match(js, /void talk\(message\)/);
 });
+
+
+test("chat input busy-state handler exists and controls the request lock", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function setChatBusy\(busy\)/);
+  assert.match(js, /chatPending = Boolean\(busy\)/);
+  assert.match(js, /setChatBusy\(true\)/);
+  assert.match(js, /setChatBusy\(false\)/);
+});
+
+test("speech recognition aggregates the complete result list", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /getSpeechTranscript\(event\.results\)/);
+  assert.doesNotMatch(js, /event\.resultIndex \|\| 0/);
+});

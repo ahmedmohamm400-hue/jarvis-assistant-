@@ -1,4 +1,5 @@
 import { commandPrompts } from './commands.js';
+import { getSpeechTranscript } from './voice-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -101,6 +102,7 @@ let speechGeneration = 0;
 let speechRequestController = null;
 let speechAudioContext = null;
 let currentSpeechSource = null;
+let currentSpeechElement = null;
 let currentSpeechUrl = '';
 let recognition = null;
 let voiceInputPending = false;
@@ -301,76 +303,127 @@ function speechText(message) {
 
 async function speak(message) {
   const spoken = speechText(message);
-  if (!spoken) return false;
+  if (!spoken || !speakReplies) return false;
+
   const generation = ++speechGeneration;
   speechRequestController?.abort();
   speechRequestController = new AbortController();
   if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} currentSpeechSource = null; }
+  if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
   if (currentSpeechUrl) { URL.revokeObjectURL(currentSpeechUrl); currentSpeechUrl = ''; }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 
+  let audioBlob = null;
   try {
     const response = await fetch('/api/tts', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: spoken }), signal: speechRequestController.signal
     });
     if (!response.ok) throw new Error(`Speech service returned ${response.status}.`);
-    const audioBlob = await response.blob();
+    audioBlob = await response.blob();
     if (generation !== speechGeneration) return false;
     if (!audioBlob.size || !audioBlob.type.startsWith('audio/')) throw new Error('Speech service returned invalid audio.');
+  } catch (error) {
+    if (generation !== speechGeneration || error?.name === 'AbortError') return false;
+    console.warn('J.A.R.V.I.S. premium speech request failed; using browser speech.', error);
+  }
 
-    // Web Audio playback is more reliable on iOS than starting a new HTMLAudio element
-    // after SpeechRecognition has ended and the original tap activation has expired.
-    if (!speechAudioContext || speechAudioContext.state === 'closed') {
+  if (audioBlob && generation === speechGeneration) {
+    // First choice: a context primed directly by the user's microphone/send tap.
+    try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (AudioContextClass) speechAudioContext = new AudioContextClass();
-    }
-    if (speechAudioContext) {
-      if (speechAudioContext.state === 'suspended') await speechAudioContext.resume();
-      const bytes = await audioBlob.arrayBuffer();
-      const audioBuffer = await speechAudioContext.decodeAudioData(bytes);
+      if (!speechAudioContext && AudioContextClass) speechAudioContext = new AudioContextClass();
+      if (speechAudioContext) {
+        if (speechAudioContext.state === 'suspended') await speechAudioContext.resume();
+        if (speechAudioContext.state !== 'running') throw new Error(`AudioContext is ${speechAudioContext.state}.`);
+        const bytes = await audioBlob.arrayBuffer();
+        const audioBuffer = await speechAudioContext.decodeAudioData(bytes);
+        if (generation !== speechGeneration) return false;
+        const source = speechAudioContext.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(speechAudioContext.destination);
+        currentSpeechSource = source;
+        source.onended = () => {
+          if (generation === speechGeneration) { currentSpeechSource = null; setAssistantMode('idle'); }
+        };
+        source.start(0);
+        setAssistantMode('speaking');
+        return true;
+      }
+      throw new Error('Web Audio is not supported.');
+    } catch (error) {
       if (generation !== speechGeneration) return false;
-      const source = speechAudioContext.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(speechAudioContext.destination);
-      currentSpeechSource = source;
-      source.onended = () => {
+      console.warn('J.A.R.V.I.S. Web Audio playback failed; trying media playback.', error);
+    }
+
+    // Second choice: HTML media playback, which can decode MP3 independently of Web Audio.
+    try {
+      currentSpeechUrl = URL.createObjectURL(audioBlob);
+      const audio = new Audio(currentSpeechUrl);
+      currentSpeechElement = audio;
+      audio.preload = 'auto';
+      audio.onplay = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
+      audio.onended = () => {
         if (generation === speechGeneration) {
-          currentSpeechSource = null;
+          currentSpeechElement = null;
+          if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+          currentSpeechUrl = '';
           setAssistantMode('idle');
         }
       };
-      setAssistantMode('speaking');
-      source.start(0);
+      audio.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
+      await audio.play();
       return true;
+    } catch (error) {
+      if (generation !== speechGeneration) return false;
+      console.warn('J.A.R.V.I.S. media playback failed; trying system speech.', error);
+      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+      currentSpeechUrl = '';
+      currentSpeechElement = null;
     }
-    throw new Error('Web Audio is unavailable in this browser.');
+  }
+
+  // Final choice: the operating system's speech engine.
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+    setText('assistant-activity', 'VOICE OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
+    return false;
+  }
+  try {
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    utterance.lang = 'en-GB'; utterance.rate = 0.94; utterance.pitch = 0.92;
+    const voices = window.speechSynthesis.getVoices();
+    const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
+    if (preferredVoice) utterance.voice = preferredVoice;
+    utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
+    utterance.onend = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
+    utterance.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
+    window.speechSynthesis.speak(utterance);
+    return true;
   } catch (error) {
-    if (generation !== speechGeneration || error?.name === 'AbortError') return false;
-    console.warn('J.A.R.V.I.S. premium speech unavailable; using browser speech.', error);
-    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-      setText('assistant-activity', 'SPEECH OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
-      return false;
-    }
-    try {
-      const utterance = new SpeechSynthesisUtterance(spoken);
-      utterance.lang = 'en-GB'; utterance.rate = 0.94; utterance.pitch = 0.92;
-      const voices = window.speechSynthesis.getVoices();
-      const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
-      if (preferredVoice) utterance.voice = preferredVoice;
-      utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
-      utterance.onend = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
-      utterance.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
-      window.speechSynthesis.speak(utterance);
-      return true;
-    } catch (fallbackError) {
-      console.warn('J.A.R.V.I.S. browser speech fallback failed.', fallbackError);
-      setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
-      return false;
-    }
+    console.warn('J.A.R.V.I.S. browser speech fallback failed.', error);
+    setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
+    return false;
   }
 }
 
+
+function setChatBusy(busy) {
+  chatPending = Boolean(busy);
+  const form = $('chat-form');
+  const input = $('message');
+  const send = form?.querySelector('button[type="submit"]');
+  const mic = $('mic-button');
+  if (form) form.setAttribute('aria-busy', String(chatPending));
+  if (input) input.disabled = chatPending;
+  if (send) {
+    send.disabled = chatPending;
+    send.setAttribute('aria-label', chatPending ? 'J.A.R.V.I.S. is responding' : 'Send message');
+  }
+  if (mic) {
+    mic.disabled = chatPending || Boolean(recognition);
+    mic.setAttribute('aria-busy', String(chatPending));
+  }
+}
 
 async function talk(message) {
   const prompt = asText(message, 4_000);
@@ -648,6 +701,7 @@ bind('voice-toggle', 'click', () => {
     speechGeneration += 1;
     speechRequestController?.abort();
     if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
+    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
     if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
     currentSpeechSource = null;
     currentSpeechUrl = '';
@@ -683,6 +737,7 @@ bind('mic-button', 'click', () => {
     speechRequestController?.abort();
     speechRequestController = null;
     if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
+    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
     if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
     currentSpeechSource = null;
     currentSpeechUrl = '';
@@ -726,11 +781,8 @@ bind('mic-button', 'click', () => {
 
     activeRecognition.onresult = (event) => {
       if (recognition !== activeRecognition) return;
-      let transcript = '';
-      for (let index = event.resultIndex || 0; index < event.results.length; index += 1) {
-        transcript += event.results[index][0]?.transcript || '';
-      }
-      if (transcript.trim() && messageInput) messageInput.value = transcript.trim();
+      const transcript = getSpeechTranscript(event.results);
+      if (transcript && messageInput) messageInput.value = transcript;
     };
 
     activeRecognition.onerror = (event) => {
