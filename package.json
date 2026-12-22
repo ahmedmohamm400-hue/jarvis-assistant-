@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
-    "check": "node --check main.js && node --check memory-utils.js && node --check voice-utils.js && node --check commands.js && node --check functions/api/chat.js && node --check functions/api/tts.js",
+    "check": "node --check main.js && node --check self-improve-policy.js && node --check scripts/self-improve.mjs && node --check scripts/self-improve-policy-check.mjs && node --check functions/api/self-improve.js && node --check functions/api/health.js && node --check memory-utils.js && node --check voice-utils.js && node --check commands.js && node --check functions/api/chat.js && node --check functions/api/tts.js",
     "build:functions": "pages-functions build functions --outdir .cloudflare/worker --routes-output .cloudflare/_routes.json --minify",
     "verify": "npm run check && npm test && npm run build && npm run build:functions"
   },

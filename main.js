@@ -616,6 +616,47 @@ bind('memory-list', 'click', (event) => {
   renderMemories();
 });
 
+bind('self-improve-form', 'submit', async (event) => {
+  event.preventDefault();
+  const requestInput = $('self-improve-request');
+  const passwordInput = $('self-improve-password');
+  const button = $('self-improve-submit');
+  const status = $('self-improve-status');
+  const request = asText(requestInput?.value, 2_000);
+  const password = String(passwordInput?.value || '');
+  if (request.length < 10 || !password) {
+    if (status) status.textContent = 'Enter a clear improvement request and your master password.';
+    return;
+  }
+  if (button) button.disabled = true;
+  if (status) status.textContent = 'Submitting the improvement request to the guarded development pipeline…';
+  try {
+    const response = await fetch('/api/self-improve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${password}` },
+      body: JSON.stringify({ request })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `The request failed (${response.status}).`);
+    if (requestInput) requestInput.value = '';
+    if (status) {
+      status.textContent = `${result.message || 'Workflow queued.'} `;
+      if (result.workflow_url) {
+        const link = document.createElement('a');
+        link.href = safeExternalUrl(result.workflow_url);
+        link.target = '_blank'; link.rel = 'noopener noreferrer';
+        link.textContent = 'View workflow';
+        if (link.href) status.append(link);
+      }
+    }
+  } catch (error) {
+    if (status) status.textContent = error?.message || 'The self-improvement request could not be submitted.';
+  } finally {
+    if (passwordInput) passwordInput.value = '';
+    if (button) button.disabled = false;
+  }
+});
+
 bind('task-form', 'submit', (event) => {
   event.preventDefault();
   const input = $('task-input');
