@@ -124,3 +124,42 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
   .command-panel .orb-wrap { width:clamp(125px,18dvh,155px); height:clamp(125px,18dvh,155px); }
   .command-panel .response-shell { min-height:48px; max-height:60px; }
 }
+
+/* Reference-inspired J.A.R.V.I.S. particle-wave core. */
+#assistant-orb { overflow:visible; isolation:isolate; }
+#assistant-orb .orb-plasma {
+  position:absolute; inset:-5%; z-index:1; border-radius:48% 52% 47% 53% / 52% 46% 54% 48%;
+  border:2px solid rgba(111,245,230,.38);
+  background:radial-gradient(circle at 50% 50%,transparent 0 34%,rgba(27,205,192,.055) 42%,transparent 63%),
+    radial-gradient(ellipse at 50% 50%,transparent 58%,rgba(69,240,224,.13) 61%,transparent 69%);
+  box-shadow:0 0 22px rgba(34,226,210,.16),inset 0 0 26px rgba(34,226,210,.1);
+  filter:drop-shadow(0 0 9px rgba(73,242,224,.34));
+  animation:plasmaDrift 8s ease-in-out infinite alternate; pointer-events:none;
+}
+#assistant-orb .orb-plasma::before, #assistant-orb .orb-plasma::after {
+  content:""; position:absolute; inset:5%; border:1px solid rgba(112,245,232,.28);
+  border-radius:54% 46% 53% 47% / 45% 55% 45% 55%;
+}
+#assistant-orb .orb-plasma::before { transform:rotate(24deg) scale(.96); animation:plasmaDrift 6s ease-in-out infinite alternate-reverse; }
+#assistant-orb .orb-plasma::after { inset:12%; border-color:rgba(95,232,224,.18); transform:rotate(-31deg); }
+#assistant-orb .orb-ring.ring-one { inset:18%; border-color:rgba(99,234,225,.19); animation-duration:34s; }
+#assistant-orb .orb-ring.ring-two { inset:27%; border-style:dotted; border-color:rgba(123,245,234,.16); animation-duration:22s; }
+#assistant-orb .orb-core {
+  width:36%; height:36%; border:1px solid rgba(134,255,242,.68);
+  background:radial-gradient(circle at 50% 50%,rgba(165,255,247,.16),rgba(8,61,65,.93) 68%,rgba(2,20,28,.98));
+  box-shadow:0 0 26px rgba(57,238,218,.35),inset 0 0 24px rgba(100,250,231,.18);
+  color:transparent; font-size:0;
+}
+#assistant-orb .orb-core::before { inset:8%; border:1px solid rgba(153,255,245,.25); box-shadow:inset 0 0 18px rgba(80,240,223,.12); }
+#assistant-orb .orb-core::after {
+  content:""; position:absolute; inset:15%; border-radius:50%;
+  background-image:radial-gradient(circle,rgba(170,255,248,.58) 1px,transparent 1.8px);
+  background-size:10px 10px; opacity:.72;
+  mask-image:radial-gradient(circle,#000 42%,transparent 78%);
+}
+@keyframes plasmaDrift { from { transform:rotate(-7deg) scale(.96); border-radius:48% 52% 47% 53% / 52% 46% 54% 48%; } to { transform:rotate(8deg) scale(1.035); border-radius:53% 47% 55% 45% / 47% 56% 44% 53%; } }
+#assistant-orb[data-mode=listening] .orb-plasma { border-color:rgba(107,246,255,.82); box-shadow:0 0 35px rgba(62,222,255,.38),inset 0 0 35px rgba(62,222,255,.2); animation-duration:2s; }
+#assistant-orb[data-mode=thinking] .orb-plasma { border-color:rgba(174,151,255,.72); filter:drop-shadow(0 0 13px rgba(157,133,255,.48)); animation-duration:3s; }
+#assistant-orb[data-mode=speaking] .orb-plasma { border-color:rgba(117,255,219,.82); box-shadow:0 0 38px rgba(76,255,198,.34),inset 0 0 30px rgba(76,255,198,.2); animation-duration:1.2s; }
+#assistant-orb[data-mode=researching] .orb-plasma { border-color:rgba(99,187,255,.78); animation-duration:2.2s; }
+@media (prefers-reduced-motion: reduce) { #assistant-orb .orb-plasma, #assistant-orb .orb-plasma::before { animation:none; } }

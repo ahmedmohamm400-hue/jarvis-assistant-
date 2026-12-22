@@ -17,3 +17,17 @@ test("core modules and data safety controls are present", () => {
     assert.match(html, new RegExp(`id=\"${id}\"`), `Missing ${id}`);
   }
 });
+
+
+test("orb uses the particle-wave nucleus and layered energy shell", () => {
+  assert.match(html, /class="orb-plasma"/);
+  assert.match(html, /class="orb-core"><span aria-hidden="true"><\/span><\/div>/);
+});
+
+test("speech output unlocks Web Audio on user interaction for iOS Safari", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function unlockSpeechAudio\(\)/);
+  assert.match(js, /speechAudioContext\.resume\(\)/);
+  assert.match(js, /decodeAudioData\(bytes\)/);
+  assert.match(js, /void unlockSpeechAudio\(\)/);
+});

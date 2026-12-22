@@ -99,7 +99,8 @@ let chatPending = false;
 let conversationHistory = [];
 let speechGeneration = 0;
 let speechRequestController = null;
-let currentSpeechAudio = null;
+let speechAudioContext = null;
+let currentSpeechSource = null;
 let currentSpeechUrl = '';
 let recognition = null;
 let voiceInputPending = false;
@@ -251,6 +252,28 @@ function renderResponse(message, sources = []) {
   }
 }
 
+function unlockSpeechAudio() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return Promise.resolve(false);
+  try {
+    if (!speechAudioContext || speechAudioContext.state === 'closed') speechAudioContext = new AudioContextClass();
+    // Calling resume synchronously inside a real tap preserves iOS Safari's user activation.
+    const resumed = speechAudioContext.state === 'suspended' ? speechAudioContext.resume() : Promise.resolve();
+    return Promise.resolve(resumed).then(() => {
+      if (speechAudioContext.state !== 'running') return false;
+      const buffer = speechAudioContext.createBuffer(1, 1, speechAudioContext.sampleRate);
+      const source = speechAudioContext.createBufferSource();
+      source.buffer = buffer;
+      source.connect(speechAudioContext.destination);
+      source.start(0);
+      return true;
+    }).catch((error) => { console.warn('Audio output could not be unlocked.', error); return false; });
+  } catch (error) {
+    console.warn('Audio output could not be prepared.', error);
+    return Promise.resolve(false);
+  }
+}
+
 function respond(message, options = {}) {
   const text = String(message ?? '').trim();
   if (!text) return;
@@ -279,51 +302,49 @@ function speechText(message) {
 async function speak(message) {
   const spoken = speechText(message);
   if (!spoken) return false;
-
   const generation = ++speechGeneration;
   speechRequestController?.abort();
   speechRequestController = new AbortController();
-  if (currentSpeechAudio) {
-    currentSpeechAudio.pause();
-    currentSpeechAudio.src = '';
-    currentSpeechAudio = null;
-  }
-  if (currentSpeechUrl) {
-    URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechUrl = '';
-  }
+  if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} currentSpeechSource = null; }
+  if (currentSpeechUrl) { URL.revokeObjectURL(currentSpeechUrl); currentSpeechUrl = ''; }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 
   try {
     const response = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: spoken }),
-      signal: speechRequestController.signal
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: spoken }), signal: speechRequestController.signal
     });
     if (!response.ok) throw new Error(`Speech service returned ${response.status}.`);
     const audioBlob = await response.blob();
     if (generation !== speechGeneration) return false;
     if (!audioBlob.size || !audioBlob.type.startsWith('audio/')) throw new Error('Speech service returned invalid audio.');
 
-    currentSpeechUrl = URL.createObjectURL(audioBlob);
-    currentSpeechAudio = new Audio(currentSpeechUrl);
-    currentSpeechAudio.onplay = () => {
-      if (generation === speechGeneration) setAssistantMode('speaking');
-    };
-    currentSpeechAudio.onended = () => {
-      if (generation === speechGeneration) {
-        setAssistantMode('idle');
-        currentSpeechAudio = null;
-        URL.revokeObjectURL(currentSpeechUrl);
-        currentSpeechUrl = '';
-      }
-    };
-    currentSpeechAudio.onerror = () => {
-      if (generation === speechGeneration) setAssistantMode('idle');
-    };
-    await currentSpeechAudio.play();
-    return true;
+    // Web Audio playback is more reliable on iOS than starting a new HTMLAudio element
+    // after SpeechRecognition has ended and the original tap activation has expired.
+    if (!speechAudioContext || speechAudioContext.state === 'closed') {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) speechAudioContext = new AudioContextClass();
+    }
+    if (speechAudioContext) {
+      if (speechAudioContext.state === 'suspended') await speechAudioContext.resume();
+      const bytes = await audioBlob.arrayBuffer();
+      const audioBuffer = await speechAudioContext.decodeAudioData(bytes);
+      if (generation !== speechGeneration) return false;
+      const source = speechAudioContext.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(speechAudioContext.destination);
+      currentSpeechSource = source;
+      source.onended = () => {
+        if (generation === speechGeneration) {
+          currentSpeechSource = null;
+          setAssistantMode('idle');
+        }
+      };
+      setAssistantMode('speaking');
+      source.start(0);
+      return true;
+    }
+    throw new Error('Web Audio is unavailable in this browser.');
   } catch (error) {
     if (generation !== speechGeneration || error?.name === 'AbortError') return false;
     console.warn('J.A.R.V.I.S. premium speech unavailable; using browser speech.', error);
@@ -333,22 +354,13 @@ async function speak(message) {
     }
     try {
       const utterance = new SpeechSynthesisUtterance(spoken);
-      utterance.lang = 'en-GB';
-      utterance.rate = 0.94;
-      utterance.pitch = 0.92;
+      utterance.lang = 'en-GB'; utterance.rate = 0.94; utterance.pitch = 0.92;
       const voices = window.speechSynthesis.getVoices();
-      const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang))
-        || voices.find((voice) => /^en/i.test(voice.lang));
+      const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
       if (preferredVoice) utterance.voice = preferredVoice;
-      utterance.onstart = () => {
-        if (generation === speechGeneration) setAssistantMode('speaking');
-      };
-      utterance.onend = () => {
-        if (generation === speechGeneration) setAssistantMode('idle');
-      };
-      utterance.onerror = () => {
-        if (generation === speechGeneration) setAssistantMode('idle');
-      };
+      utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
+      utterance.onend = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
+      utterance.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
       window.speechSynthesis.speak(utterance);
       return true;
     } catch (fallbackError) {
@@ -359,183 +371,10 @@ async function speak(message) {
   }
 }
 
-function updateClock() {
-  const now = new Date();
-  const time = now.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-
-  setText('clock', time);
-  setText('time-stat', time);
-  setText('date-stat', dateFormatter.format(now));
-  setText(
-    'greeting-time',
-    now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'
-  );
-}
-
-function getBalance() {
-  const cents = state.transactions.reduce((total, transaction) => {
-    const amount = Math.round(transaction.amount * 100);
-    return total + (transaction.type === 'income' ? amount : -amount);
-  }, 0);
-  return cents / 100;
-}
-
-function renderMemories() {
-  const list = $('memory-list');
-  if (!list) return;
-
-  list.innerHTML = state.memories.length
-    ? state.memories.map((memory, index) => `
-        <li>
-          <span>${escapeHTML(memory)}</span>
-          <button class="ghost" type="button" data-memory="${index}" aria-label="Remove memory ${index + 1}">Remove</button>
-        </li>`).join('')
-    : '<li class="empty">No saved memories yet.</li>';
-
-  setText('memory-stat', state.memories.length);
-}
-
-function renderTasks() {
-  const list = $('task-list');
-  if (!list) return;
-
-  list.innerHTML = state.tasks.length
-    ? state.tasks.map((task) => `
-        <li class="${task.done ? 'done' : ''}">
-          <input class="task-check" type="checkbox" data-task="${escapeHTML(task.id)}" ${task.done ? 'checked' : ''} aria-label="Mark ${escapeHTML(task.text)} complete">
-          <span class="task-text">${escapeHTML(task.text)}</span>
-          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">×</button>
-        </li>`).join('')
-    : '<li class="empty">No tasks yet.</li>';
-
-  setText('task-stat', state.tasks.filter((task) => !task.done).length);
-}
-
-function renderFinances() {
-  const balance = getBalance();
-  setText('balance-stat', formatMoney(balance));
-  setText('finance-total', formatMoney(balance));
-
-  const totalElement = $('finance-total');
-  if (totalElement) totalElement.style.color = balance < 0 ? '#e6bd70' : '#73dfb0';
-
-  const list = $('finance-list');
-  if (!list) return;
-
-  list.innerHTML = state.transactions.length
-    ? state.transactions.slice(-5).reverse().map((transaction) => `
-        <li>
-          <span>${escapeHTML(transaction.label)} · ${transaction.type === 'income' ? '+' : '−'}${formatMoney(transaction.amount)}</span>
-          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">×</button>
-        </li>`).join('')
-    : '<li class="empty">No transactions recorded.</li>';
-}
-
-function renderReminders() {
-  const list = $('reminder-list');
-  if (!list) return;
-
-  list.innerHTML = state.reminders.length
-    ? state.reminders.map((reminder) => `
-        <li>
-          <span>${escapeHTML(reminder.text)} · ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
-          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">×</button>
-        </li>`).join('')
-    : '<li class="empty">No reminders set.</li>';
-}
-
-function render() {
-  renderMemories();
-  renderTasks();
-  renderFinances();
-  renderReminders();
-}
-
-function setChatBusy(busy) {
-  chatPending = busy;
-  const form = $('chat-form');
-  if (form) form.setAttribute('aria-busy', String(busy));
-
-  const submitButton = $('chat-form')?.querySelector('button[type="submit"]');
-  if (submitButton) {
-    submitButton.disabled = busy;
-    if (busy) submitButton.textContent = 'SENDING…';
-    else submitButton.innerHTML = 'SEND <span>↗</span>';
-  }
-
-  document.querySelectorAll('[data-prompt]').forEach((button) => {
-    button.disabled = busy;
-  });
-}
-
-async function talk(message) {
-  const prompt = asText(message, 4_000);
-  if (!prompt || chatPending) return;
-
-  setChatBusy(true);
-  const researchRequested = isResearchRequest(prompt);
-  setAssistantMode(
-    researchRequested ? 'researching' : 'thinking',
-    researchRequested
-      ? 'SEARCHING THE WEB · PARALLEL SEARCH'
-      : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
-  );
-  setText('response', researchRequested
-    ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
-    : 'One moment, Sir…');
-
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
-
-  try {
-    const response = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: prompt,
-        memories: state.memories.slice(-10),
-        history: conversationHistory.slice(-8)
-      }),
-      signal: controller.signal
-    });
-
-    let data = {};
-    try {
-      data = await response.json();
-    } catch {
-      throw new Error('The chat service returned an unreadable response.');
-    }
-
-    if (!response.ok) {
-      const serverMessage = typeof data.reply === 'string' ? data.reply : '';
-      throw new Error(serverMessage || `The chat service returned error ${response.status}.`);
-    }
-
-    const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
-    const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
-    conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
-    if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
-    respond(finalReply, { sources: data.sources });
-  } catch (error) {
-    if (error?.name === 'AbortError') {
-      respond('The request took too long and was stopped. Please try again.');
-    } else {
-      console.error('J.A.R.V.I.S. chat request failed.', error);
-      respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
-      setAssistantMode('error');
-      returnToIdle(3_500);
-    }
-  } finally {
-    window.clearTimeout(timeout);
-    setChatBusy(false);
-  }
-}
 
 bind('chat-form', 'submit', (event) => {
   event.preventDefault();
+  void unlockSpeechAudio();
   const input = $('message');
   const message = input?.value ?? '';
   if (!message.trim() || chatPending) return;
@@ -544,7 +383,7 @@ bind('chat-form', 'submit', (event) => {
 });
 
 document.querySelectorAll('[data-prompt]').forEach((button) => {
-  button.addEventListener('click', () => void talk(button.dataset.prompt ?? ''));
+  button.addEventListener('click', () => { void unlockSpeechAudio(); void talk(button.dataset.prompt ?? ''); });
 });
 
 bind('memory-form', 'submit', (event) => {
@@ -745,9 +584,9 @@ bind('voice-toggle', 'click', () => {
   if (!speakReplies) {
     speechGeneration += 1;
     speechRequestController?.abort();
-    if (currentSpeechAudio) currentSpeechAudio.pause();
+    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
     if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechAudio = null;
+    currentSpeechSource = null;
     currentSpeechUrl = '';
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (!recognition && !chatPending) setAssistantMode('idle');
@@ -763,6 +602,7 @@ bind('speak-last', 'click', () => {
 });
 
 bind('mic-button', 'click', () => {
+  void unlockSpeechAudio();
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
     respond('Voice recognition is not available in this browser. Please use Safari with microphone permission enabled, or type your command.');
@@ -779,9 +619,9 @@ bind('mic-button', 'click', () => {
     speechGeneration += 1;
     speechRequestController?.abort();
     speechRequestController = null;
-    if (currentSpeechAudio) currentSpeechAudio.pause();
+    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
     if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechAudio = null;
+    currentSpeechSource = null;
     currentSpeechUrl = '';
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 
