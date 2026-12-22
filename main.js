@@ -102,6 +102,9 @@ let chatPending = false;
 let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
 const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
 let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
+let browserVoiceURI = storage.get('browserVoiceURI', '');
+const savedSpeechRate = Number(storage.get('speechRate', 0.94));
+let speechRate = Number.isFinite(savedSpeechRate) ? Math.min(1.2, Math.max(0.8, savedSpeechRate)) : 0.94;
 let speechGeneration = 0;
 let speechRequestController = null;
 let speechAudioContext = null;
@@ -416,10 +419,12 @@ async function speak(message) {
   }
   try {
     const utterance = new SpeechSynthesisUtterance(spoken);
-    utterance.lang = voiceLanguage; utterance.rate = 0.94; utterance.pitch = 0.92;
+    utterance.lang = voiceLanguage; utterance.rate = speechRate; utterance.pitch = 0.92;
     const voices = window.speechSynthesis.getVoices();
     const languagePrefix = voiceLanguage.split('-')[0].toLowerCase();
-    const preferredVoice = voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase()) || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
+    const preferredVoice = voices.find((voice) => voice.voiceURI === browserVoiceURI)
+      || voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
+      || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
     if (preferredVoice) utterance.voice = preferredVoice;
     utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
     return await new Promise((resolve) => {
@@ -775,6 +780,42 @@ bind('briefing-button', 'click', () => {
     returnToIdle(1_400);
   }
 });
+
+function renderBrowserVoices() {
+  const select = $('browser-voice');
+  if (!select || !('speechSynthesis' in window)) return;
+  const current = browserVoiceURI;
+  const voices = window.speechSynthesis.getVoices();
+  select.replaceChildren();
+  const automatic = document.createElement('option'); automatic.value = ''; automatic.textContent = 'Automatic for selected language'; select.append(automatic);
+  voices.forEach((voice) => {
+    const option = document.createElement('option'); option.value = voice.voiceURI;
+    option.textContent = `${voice.name} · ${voice.lang}`; select.append(option);
+  });
+  select.value = voices.some((voice) => voice.voiceURI === current) ? current : '';
+}
+
+const browserVoiceSelect = $('browser-voice');
+if (browserVoiceSelect) {
+  renderBrowserVoices();
+  if ('speechSynthesis' in window) window.speechSynthesis.addEventListener?.('voiceschanged', renderBrowserVoices);
+  browserVoiceSelect.addEventListener('change', () => {
+    browserVoiceURI = browserVoiceSelect.value;
+    storage.set('browserVoiceURI', browserVoiceURI);
+  });
+}
+const speechRateControl = $('speech-rate');
+if (speechRateControl) {
+  speechRateControl.value = String(speechRate);
+  setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
+  speechRateControl.addEventListener('input', () => {
+    const next = Number(speechRateControl.value);
+    if (!Number.isFinite(next)) return;
+    speechRate = Math.min(1.2, Math.max(0.8, next));
+    storage.set('speechRate', speechRate);
+    setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
+  });
+}
 
 const voiceLanguageSelect = $('voice-language');
 if (voiceLanguageSelect) {
