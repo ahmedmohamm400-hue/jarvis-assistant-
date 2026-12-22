@@ -3,6 +3,8 @@ name: J.A.R.V.I.S. CI
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: ['feat/**']
   workflow_dispatch:
 
 permissions:
