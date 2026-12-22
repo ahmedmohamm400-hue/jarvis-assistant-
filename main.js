@@ -91,7 +91,7 @@ const state = {
   reminders: cleanReminders(storage.get('reminders', []))
 };
 
-let speakReplies = false;
+let speakReplies = true;
 let lastReply = '';
 let chatPending = false;
 let recognition = null;
@@ -100,14 +100,14 @@ let reminderTimer = null;
 let assistantModeTimer = null;
 
 const assistantModes = {
-  idle: ['STANDBY', 'SYSTEM IDLE · STANDING BY'],
-  listening: ['LISTENING', 'MICROPHONE ACTIVE · LISTENING'],
+  idle: ['STANDBY', 'SYSTEM IDLE Â· STANDING BY'],
+  listening: ['LISTENING', 'MICROPHONE ACTIVE Â· LISTENING'],
   thinking: ['THINKING', 'PROCESSING YOUR REQUEST'],
   speaking: ['SPEAKING', 'VOICE OUTPUT ACTIVE'],
-  researching: ['RESEARCHING', 'LIVE WEB SEARCH · PARALLEL SEARCH'],
+  researching: ['RESEARCHING', 'LIVE WEB SEARCH Â· PARALLEL SEARCH'],
   responding: ['READY', 'RESPONSE READY'],
   alert: ['ATTENTION', 'A REMINDER NEEDS YOUR ATTENTION'],
-  error: ['ATTENTION', 'CONNECTION ISSUE · CHECK THE RESPONSE']
+  error: ['ATTENTION', 'CONNECTION ISSUE Â· CHECK THE RESPONSE']
 };
 
 function setAssistantMode(mode, detail = '') {
@@ -263,7 +263,7 @@ function renderTasks() {
         <li class="${task.done ? 'done' : ''}">
           <input class="task-check" type="checkbox" data-task="${escapeHTML(task.id)}" ${task.done ? 'checked' : ''} aria-label="Mark ${escapeHTML(task.text)} complete">
           <span class="task-text">${escapeHTML(task.text)}</span>
-          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">×</button>
+          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">Ã</button>
         </li>`).join('')
     : '<li class="empty">No tasks yet.</li>';
 
@@ -284,8 +284,8 @@ function renderFinances() {
   list.innerHTML = state.transactions.length
     ? state.transactions.slice(-5).reverse().map((transaction) => `
         <li>
-          <span>${escapeHTML(transaction.label)} · ${transaction.type === 'income' ? '+' : '−'}${formatMoney(transaction.amount)}</span>
-          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">×</button>
+          <span>${escapeHTML(transaction.label)} Â· ${transaction.type === 'income' ? '+' : 'â'}${formatMoney(transaction.amount)}</span>
+          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">Ã</button>
         </li>`).join('')
     : '<li class="empty">No transactions recorded.</li>';
 }
@@ -297,8 +297,8 @@ function renderReminders() {
   list.innerHTML = state.reminders.length
     ? state.reminders.map((reminder) => `
         <li>
-          <span>${escapeHTML(reminder.text)} · ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
-          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">×</button>
+          <span>${escapeHTML(reminder.text)} Â· ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
+          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">Ã</button>
         </li>`).join('')
     : '<li class="empty">No reminders set.</li>';
 }
@@ -318,8 +318,8 @@ function setChatBusy(busy) {
   const submitButton = $('chat-form')?.querySelector('button[type="submit"]');
   if (submitButton) {
     submitButton.disabled = busy;
-    if (busy) submitButton.textContent = 'SENDING…';
-    else submitButton.innerHTML = 'SEND <span>↗</span>';
+    if (busy) submitButton.textContent = 'SENDINGâ¦';
+    else submitButton.innerHTML = 'SEND <span>â</span>';
   }
 
   document.querySelectorAll('[data-prompt]').forEach((button) => {
@@ -336,12 +336,12 @@ async function talk(message) {
   setAssistantMode(
     researchRequested ? 'researching' : 'thinking',
     researchRequested
-      ? 'SEARCHING THE WEB · PARALLEL SEARCH'
-      : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
+      ? 'SEARCHING THE WEB Â· PARALLEL SEARCH'
+      : 'ANALYSING YOUR REQUEST Â· PLEASE WAIT'
   );
   setText('response', researchRequested
-    ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
-    : 'One moment, Sir…');
+    ? 'Iâm searching the web now, Sir. Iâll ground the answer in current sources and provide links.'
+    : 'One moment, Sirâ¦');
 
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
@@ -376,7 +376,7 @@ async function talk(message) {
       respond('The request took too long and was stopped. Please try again.');
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
-      respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
+      respond(`Iâm afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
       setAssistantMode('error');
       returnToIdle(3_500);
     }
@@ -558,7 +558,7 @@ bind('calendar-form', 'submit', (event) => {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  setText('calendar-message', 'Calendar file created. Open the .ics file to add the event to your calendar. Times are exported as your device’s local time.');
+  setText('calendar-message', 'Calendar file created. Open the .ics file to add the event to your calendar. Times are exported as your deviceâs local time.');
 });
 
 bind('briefing-button', 'click', () => {
@@ -569,7 +569,7 @@ bind('briefing-button', 'click', () => {
   const balance = getBalance();
   const greeting = now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening';
   const taskSummary = pending.length
-    ? pending.map((task) => `• ${task.text}`).join('\n')
+    ? pending.map((task) => `â¢ ${task.text}`).join('\n')
     : 'Your task list is clear.';
   const reminderSummary = dueReminders.length
     ? `\n\nYou have ${dueReminders.length} upcoming reminder${dueReminders.length === 1 ? '' : 's'}.`
@@ -628,7 +628,7 @@ bind('mic-button', 'click', () => {
       setAssistantMode('listening');
       const button = $('mic-button');
       if (button) button.setAttribute('aria-pressed', 'true');
-      respond('I’m listening, Sir.');
+      respond('Iâm listening, Sir.');
     };
 
     recognition.onresult = (event) => {
@@ -736,7 +736,7 @@ function checkDueReminders() {
     if (reminder.sent || Date.parse(reminder.at) > now) return;
     reminder.sent = true;
     changed = true;
-    setAssistantMode('alert', `REMINDER · ${reminder.text}`);
+    setAssistantMode('alert', `REMINDER Â· ${reminder.text}`);
 
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
