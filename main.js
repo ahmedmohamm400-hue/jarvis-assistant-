@@ -1,3 +1,5 @@
+import { commandPrompts } from './commands.js';
+
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
  * voice input, reminders, and calendar export more defensive.
@@ -899,3 +901,367 @@ updateClock();
 window.setInterval(updateClock, 10_000);
 render();
 startReminderChecks();
+
+
+/* Extended personal workspace: local-first productivity tools and command library. */
+const extended = {
+  notes: (Array.isArray(storage.get('notes', [])) ? storage.get('notes', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 70), body: asText(x.body, 1_200), createdAt: Number(x.createdAt) || Date.now(), pinned: x.pinned === true })).slice(-250),
+  goals: (Array.isArray(storage.get('goals', [])) ? storage.get('goals', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 90), progress: Math.max(0, Math.min(100, Number(x.progress) || 0)), createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.title).slice(-100),
+  habits: (Array.isArray(storage.get('habits', [])) ? storage.get('habits', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 70), completedDates: Array.isArray(x.completedDates) ? x.completedDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(-370) : [], createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.title).slice(-100),
+  journal: (Array.isArray(storage.get('journal', [])) ? storage.get('journal', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), date: asText(x.date, 20), text: asText(x.text, 4_000), createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.text).slice(-365),
+  focusSessions: (Array.isArray(storage.get('focusSessions', [])) ? storage.get('focusSessions', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), date: asText(x.date, 20), minutes: Math.max(1, Math.min(180, Number(x.minutes) || 25)), completedAt: Number(x.completedAt) || Date.now() })).slice(-500)
+};
+
+function persistExtended(key) {
+  if (!storage.set(key, extended[key])) showToast('Could not save this item. Check available browser storage.');
+}
+
+function localDateKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function showToast(message, type = 'info') {
+  const region = $('toast-region');
+  if (!region) return;
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.dataset.type = type;
+  toast.textContent = String(message).slice(0, 240);
+  region.append(toast);
+  window.setTimeout(() => toast.remove(), 3_600);
+}
+
+function createRecordRow(text, meta = '') {
+  const li = document.createElement('li');
+  const wrapper = document.createElement('span');
+  wrapper.textContent = text;
+  li.append(wrapper);
+  if (meta) {
+    const small = document.createElement('small');
+    small.className = 'record-meta';
+    small.textContent = meta;
+    li.append(small);
+  }
+  return li;
+}
+
+function renderNotes() {
+  const list = $('note-list');
+  if (!list) return;
+  list.replaceChildren();
+  const items = [...extended.notes].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 5);
+  if (!items.length) {
+    list.append(createRecordRow('No notes yet. Capture an idea above.'));
+    return;
+  }
+  items.forEach((note) => {
+    const li = document.createElement('li');
+    li.className = 'note-record';
+    const body = document.createElement('div');
+    body.className = 'record-main';
+    const title = document.createElement('b');
+    title.textContent = `${note.pinned ? '◆ ' : ''}${note.title || 'Untitled note'}`;
+    const excerpt = document.createElement('small');
+    excerpt.textContent = note.body || '';
+    body.append(title, excerpt);
+    const actions = document.createElement('div');
+    actions.className = 'record-actions';
+    const pin = document.createElement('button');
+    pin.type = 'button'; pin.textContent = note.pinned ? 'Unpin' : 'Pin'; pin.setAttribute('aria-label', `${note.pinned ? 'Unpin' : 'Pin'} ${note.title}`);
+    pin.addEventListener('click', () => {
+      note.pinned = !note.pinned; persistExtended('notes'); renderNotes();
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.textContent = 'Remove'; remove.addEventListener('click', () => {
+      extended.notes = extended.notes.filter((item) => item.id !== note.id); persistExtended('notes'); renderNotes();
+    });
+    actions.append(pin, remove); li.append(body, actions); list.append(li);
+  });
+}
+
+bind('note-form', 'submit', (event) => {
+  event.preventDefault();
+  const title = asText($('note-title')?.value, 70);
+  const body = asText($('note-body')?.value, 1_200);
+  if (!title && !body) { showToast('Write a title or a note first.'); return; }
+  if (extended.notes.length >= 250) { showToast('Your notes are full. Remove an older note first.'); return; }
+  extended.notes.unshift({ id: createId(), title: title || 'Untitled note', body, createdAt: Date.now(), pinned: false });
+  persistExtended('notes');
+  $('note-title').value = ''; $('note-body').value = '';
+  renderNotes(); showToast('Note saved on this device.');
+});
+
+function renderGoals() {
+  const list = $('goal-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!extended.goals.length) { list.append(createRecordRow('No goals added yet. Choose one meaningful target.')); return; }
+  extended.goals.forEach((goal) => {
+    const li = document.createElement('li'); li.className = 'goal-record';
+    const main = document.createElement('div'); main.className = 'record-main';
+    const heading = document.createElement('b'); heading.textContent = goal.title;
+    const progress = document.createElement('div'); progress.className = 'progress-track';
+    const bar = document.createElement('span'); bar.style.width = `${Math.max(0, Math.min(100, Number(goal.progress) || 0))}%`; progress.append(bar);
+    const meta = document.createElement('small'); meta.textContent = `${Math.max(0, Math.min(100, Number(goal.progress) || 0))}% complete`;
+    main.append(heading, progress, meta);
+    const actions = document.createElement('div'); actions.className = 'record-actions';
+    const advance = document.createElement('button'); advance.type = 'button'; advance.textContent = '+10%'; advance.setAttribute('aria-label', `Advance ${goal.title} by ten percent`);
+    advance.addEventListener('click', () => { goal.progress = Math.min(100, (Number(goal.progress) || 0) + 10); persistExtended('goals'); renderGoals(); });
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove'; remove.addEventListener('click', () => { extended.goals = extended.goals.filter((x) => x.id !== goal.id); persistExtended('goals'); renderGoals(); });
+    actions.append(advance, remove); li.append(main, actions); list.append(li);
+  });
+}
+
+bind('goal-form', 'submit', (event) => {
+  event.preventDefault(); const title = asText($('goal-title')?.value, 90);
+  if (!title) return;
+  if (extended.goals.length >= 100) { showToast('Goal limit reached.'); return; }
+  extended.goals.unshift({ id: createId(), title, progress: 0, createdAt: Date.now() });
+  persistExtended('goals'); $('goal-title').value = ''; renderGoals(); showToast('Goal added.');
+});
+
+function habitStreak(habit) {
+  const dates = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+  let cursor = new Date();
+  if (!dates.has(localDateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+  let streak = 0;
+  for (let i = 0; i < 370; i += 1) {
+    if (!dates.has(localDateKey(cursor))) break;
+    streak += 1; cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+function renderHabits() {
+  const list = $('habit-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!extended.habits.length) { list.append(createRecordRow('No habits yet. Start with one small daily action.')); return; }
+  const today = localDateKey();
+  extended.habits.forEach((habit) => {
+    const li = document.createElement('li'); li.className = 'habit-record';
+    const main = document.createElement('div'); main.className = 'record-main';
+    const name = document.createElement('b'); name.textContent = habit.title;
+    const meta = document.createElement('small'); meta.textContent = `${habitStreak(habit)} day streak · ${(habit.completedDates || []).length} total check-ins`;
+    main.append(name, meta);
+    const actions = document.createElement('div'); actions.className = 'record-actions';
+    const done = document.createElement('button'); done.type = 'button';
+    const completed = (habit.completedDates || []).includes(today);
+    done.textContent = completed ? 'Done ✓' : 'Check in'; done.classList.toggle('completed', completed); done.disabled = completed;
+    done.addEventListener('click', () => { habit.completedDates = [...new Set([...(habit.completedDates || []), today])].slice(-370); persistExtended('habits'); renderHabits(); showToast('Habit checked in for today.'); });
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove'; remove.addEventListener('click', () => { extended.habits = extended.habits.filter((x) => x.id !== habit.id); persistExtended('habits'); renderHabits(); });
+    actions.append(done, remove); li.append(main, actions); list.append(li);
+  });
+}
+
+bind('habit-form', 'submit', (event) => {
+  event.preventDefault(); const title = asText($('habit-title')?.value, 70);
+  if (!title) return;
+  if (extended.habits.length >= 100) { showToast('Habit limit reached.'); return; }
+  extended.habits.unshift({ id: createId(), title, completedDates: [], createdAt: Date.now() });
+  persistExtended('habits'); $('habit-title').value = ''; renderHabits(); showToast('Habit added.');
+});
+
+function renderJournal() {
+  const list = $('journal-list'); if (!list) return;
+  list.replaceChildren();
+  if (!extended.journal.length) { list.append(createRecordRow('Your journal is empty.')); return; }
+  extended.journal.slice(0, 4).forEach((entry) => {
+    const li = document.createElement('li'); li.className = 'journal-record';
+    const main = document.createElement('div'); main.className = 'record-main';
+    const title = document.createElement('b'); title.textContent = entry.date || 'Journal entry';
+    const text = document.createElement('small'); text.textContent = entry.text;
+    main.append(title, text);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove'; remove.addEventListener('click', () => { extended.journal = extended.journal.filter((x) => x.id !== entry.id); persistExtended('journal'); renderJournal(); });
+    li.append(main, remove); list.append(li);
+  });
+}
+
+bind('journal-form', 'submit', (event) => {
+  event.preventDefault(); const text = asText($('journal-entry')?.value, 2_000);
+  if (!text) { showToast('Write a few lines before saving.'); return; }
+  const date = localDateKey();
+  const existing = extended.journal.find((entry) => entry.date === date);
+  if (existing) { existing.text = `${existing.text}\n\n${text}`.slice(0, 4_000); existing.updatedAt = Date.now(); }
+  else extended.journal.unshift({ id: createId(), date, text, createdAt: Date.now() });
+  extended.journal = extended.journal.slice(0, 365); persistExtended('journal'); $('journal-entry').value = ''; renderJournal(); showToast('Journal entry saved.');
+});
+
+/* Focus timer uses an absolute end time, so it remains accurate if a tab is backgrounded. */
+let focusMinutes = 25;
+let focusRemaining = focusMinutes * 60;
+let focusEndsAt = 0;
+let focusInterval = null;
+let focusActive = false;
+const savedFocus = storage.get('focusTimer', null);
+if (savedFocus && Number.isFinite(savedFocus.endsAt) && savedFocus.endsAt > Date.now()) {
+  focusMinutes = Math.max(1, Math.min(180, Number(savedFocus.minutes) || 25));
+  focusEndsAt = savedFocus.endsAt; focusActive = true; focusRemaining = Math.ceil((focusEndsAt - Date.now()) / 1000);
+} else if (savedFocus && Number.isFinite(savedFocus.remaining)) {
+  focusMinutes = Math.max(1, Math.min(180, Number(savedFocus.minutes) || 25)); focusRemaining = Math.max(0, savedFocus.remaining);
+}
+
+function renderFocus() {
+  const total = focusMinutes * 60;
+  const remaining = Math.max(0, Math.min(total, focusRemaining));
+  const clock = $('focus-clock');
+  if (clock) clock.textContent = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+  const ring = document.querySelector('.focus-ring');
+  if (ring) ring.style.background = `conic-gradient(var(--violet) ${((total - remaining) / total) * 360}deg, rgba(169,149,255,.12) 0deg)`;
+  const status = $('focus-status'); if (status) status.textContent = focusActive ? 'SESSION IN PROGRESS' : remaining === 0 ? 'SESSION COMPLETE' : remaining < total ? 'PAUSED · READY TO RESUME' : 'READY TO FOCUS';
+  const start = $('focus-start'); if (start) start.textContent = focusActive ? 'Pause session' : remaining < total && remaining > 0 ? 'Resume focus' : 'Start focus';
+  const sessionsToday = extended.focusSessions.filter((session) => session.date === localDateKey()).length;
+  setText('focus-sessions', sessionsToday);
+}
+
+function persistFocus() { storage.set('focusTimer', { minutes: focusMinutes, remaining: focusRemaining, endsAt: focusActive ? focusEndsAt : 0 }); }
+function stopFocusInterval() { if (focusInterval !== null) window.clearInterval(focusInterval); focusInterval = null; }
+function finishFocus() {
+  stopFocusInterval(); focusActive = false; focusRemaining = 0; focusEndsAt = 0; persistFocus();
+  extended.focusSessions.unshift({ id: createId(), date: localDateKey(), minutes: focusMinutes, completedAt: Date.now() });
+  extended.focusSessions = extended.focusSessions.slice(0, 500); persistExtended('focusSessions'); renderFocus();
+  showToast(`Focus session complete. ${focusMinutes} minutes well spent.`, 'success');
+  if ('Notification' in window && Notification.permission === 'granted' && !document.hasFocus()) {
+    try { new Notification('J.A.R.V.I.S. · Focus complete', { body: `Your ${focusMinutes}-minute focus session has finished.` }); } catch { /* local toast remains available */ }
+  }
+}
+function tickFocus() {
+  if (!focusActive) return;
+  focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000));
+  if (focusRemaining <= 0) { finishFocus(); return; }
+  renderFocus();
+}
+function startFocus() {
+  if (focusActive) {
+    focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); focusActive = false; focusEndsAt = 0; stopFocusInterval(); persistFocus(); renderFocus(); showToast('Focus session paused.'); return;
+  }
+  if (focusRemaining <= 0 || focusRemaining > focusMinutes * 60) focusRemaining = focusMinutes * 60;
+  focusEndsAt = Date.now() + focusRemaining * 1000; focusActive = true; persistFocus(); stopFocusInterval(); focusInterval = window.setInterval(tickFocus, 250); renderFocus(); showToast('Focus session started. Keep your attention here.');
+}
+bind('focus-start', 'click', startFocus);
+bind('focus-reset', 'click', () => { stopFocusInterval(); focusActive = false; focusEndsAt = 0; focusRemaining = focusMinutes * 60; persistFocus(); renderFocus(); showToast('Focus timer reset.'); });
+document.querySelectorAll('[data-focus-minutes]').forEach((button) => button.addEventListener('click', () => {
+  if (focusActive) { showToast('Pause the current session before changing its length.'); return; }
+  focusMinutes = Number(button.dataset.focusMinutes) || 25; focusRemaining = focusMinutes * 60;
+  document.querySelectorAll('[data-focus-minutes]').forEach((item) => item.classList.toggle('active', item === button));
+  persistFocus(); renderFocus();
+}));
+document.querySelectorAll('[data-focus-minutes]').forEach((button) => button.classList.toggle('active', Number(button.dataset.focusMinutes) === focusMinutes));
+if (focusActive) { focusInterval = window.setInterval(tickFocus, 250); tickFocus(); }
+
+/* 100 curated prompt actions. Selecting one sends a concrete task to the existing assistant. */
+
+function renderCommandLibrary() {
+  const grid = $('command-grid'); if (!grid) return;
+  const query = asText($('command-search')?.value || '', 100).toLowerCase();
+  const category = $('command-category')?.value || 'all';
+  const filtered = commandPrompts.filter((item) => (category === 'all' || item.category === category) && `${item.title} ${item.category}`.toLowerCase().includes(query));
+  const fragment = document.createDocumentFragment();
+  filtered.forEach((item) => {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'command-card';
+    const title = document.createElement('b'); title.textContent = item.title;
+    const label = document.createElement('small'); label.textContent = item.category.toUpperCase();
+    button.append(title, label); button.addEventListener('click', () => {
+      const input = $('message'); if (input) input.value = item.prompt;
+      $('command-centre')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      void talk(item.prompt);
+    });
+    fragment.append(button);
+  });
+  grid.replaceChildren(fragment);
+  setText('command-results', `${filtered.length} of 100 commands`);
+  const empty = $('command-empty'); if (empty) empty.hidden = filtered.length !== 0;
+}
+bind('command-search', 'input', renderCommandLibrary);
+bind('command-category', 'change', renderCommandLibrary);
+if (commandPrompts.length !== 100) console.error('J.A.R.V.I.S. command library count mismatch:', commandPrompts.length);
+renderCommandLibrary();
+
+/* Theme and keyboard controls. */
+function applyTheme(theme) {
+  const safe = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = safe;
+  document.body.dataset.theme = safe;
+  storage.set('theme', safe);
+  const toggle = $('theme-toggle'); if (toggle) toggle.innerHTML = `<span>◐</span> Switch to ${safe === 'dark' ? 'light' : 'dark'} mode`;
+  const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = safe === 'dark' ? '#07111e' : '#f1f5f8';
+}
+applyTheme(storage.get('theme', 'dark'));
+bind('theme-toggle', 'click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
+const shortcutButton = $('command-shortcut');
+if (shortcutButton) shortcutButton.addEventListener('click', () => {
+  $('command-library')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('command-search')?.focus({ preventScroll: true });
+});
+document.addEventListener('keydown', (event) => {
+  const target = event.target;
+  const typing = target instanceof HTMLElement && (target.isContentEditable || ['INPUT','TEXTAREA','SELECT'].includes(target.tagName));
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault(); $('command-library')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); $('command-search')?.focus({ preventScroll: true });
+  } else if (event.key === '/' && !typing) {
+    event.preventDefault(); $('message')?.focus();
+  } else if (event.key === 'Escape' && target?.id === 'command-search') {
+    target.value = ''; renderCommandLibrary(); target.blur();
+  }
+});
+
+/* Keep sidebar state aligned with the section currently in view. */
+if ('IntersectionObserver' in window) {
+  const navLinks = [...document.querySelectorAll('.side-nav a[href^="#"]')];
+  const targets = navLinks.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+  const observer = new IntersectionObserver((entries) => {
+    const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+    if (!visible) return;
+    navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${visible.target.id}`));
+  }, { rootMargin: '-20% 0px -65% 0px', threshold: [0, .15, .35] });
+  targets.forEach((target) => observer.observe(target));
+}
+
+/* Portable JSON backup: only the app's own, known local keys are exported or restored. */
+const backupKeys = ['memories','tasks','transactions','reminders','speakReplies','notes','goals','habits','journal','focusSessions','focusTimer','theme'];
+bind('export-data', 'click', () => {
+  const payload = { app: 'J.A.R.V.I.S.', version: 2, exportedAt: new Date().toISOString(), data: {} };
+  backupKeys.forEach((key) => { const raw = localStorage.getItem(`${STORAGE_PREFIX}${key}`); if (raw !== null) { try { payload.data[key] = JSON.parse(raw); } catch { /* ignore corrupt key */ } } });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob); const a = document.createElement('a');
+  a.href = url; a.download = `jarvis-backup-${localDateKey()}.json`; a.style.display = 'none';
+  document.body.append(a); a.click(); a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_500); showToast('Your local backup has been exported.');
+});
+bind('import-data-trigger', 'click', () => $('import-data-file')?.click());
+bind('import-data-file', 'change', async (event) => {
+  const file = event.target.files?.[0]; if (!file) return;
+  if (file.size > 1_500_000) { showToast('Backup file is too large. Maximum size is 1.5 MB.'); event.target.value = ''; return; }
+  try {
+    const payload = JSON.parse(await file.text());
+    if (payload?.app !== 'J.A.R.V.I.S.' || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) throw new Error('This is not a J.A.R.V.I.S. backup.');
+    if (!window.confirm('Restore this backup? Existing J.A.R.V.I.S. data on this device will be replaced.')) { event.target.value = ''; return; }
+    const data = payload.data;
+    if (Array.isArray(data.memories)) storage.set('memories', cleanMemories(data.memories));
+    if (Array.isArray(data.tasks)) storage.set('tasks', cleanTasks(data.tasks));
+    if (Array.isArray(data.transactions)) storage.set('transactions', cleanTransactions(data.transactions));
+    if (Array.isArray(data.reminders)) storage.set('reminders', cleanReminders(data.reminders));
+    for (const key of ['notes','goals','habits','journal','focusSessions']) {
+      if (Array.isArray(data[key])) storage.set(key, data[key].filter((x) => x && typeof x === 'object').slice(-500));
+    }
+    if (typeof data.speakReplies === 'boolean') storage.set('speakReplies', data.speakReplies);
+    if (data.theme === 'light' || data.theme === 'dark') storage.set('theme', data.theme);
+    if (data.focusTimer && typeof data.focusTimer === 'object') {
+      const minutes = Math.max(1, Math.min(180, Number(data.focusTimer.minutes) || 25));
+      const remaining = Math.max(0, Math.min(minutes * 60, Number(data.focusTimer.remaining) || 0));
+      const endsAt = Number(data.focusTimer.endsAt);
+      storage.set('focusTimer', { minutes, remaining, endsAt: Number.isFinite(endsAt) && endsAt > Date.now() ? endsAt : 0 });
+    }
+    showToast('Backup restored. Reloading your workspace…', 'success');
+    window.setTimeout(() => window.location.reload(), 700);
+  } catch (error) { showToast(error?.message || 'Could not read this backup.'); }
+  finally { event.target.value = ''; }
+});
+bind('clear-data', 'click', () => {
+  if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? This cannot be undone. Export a backup first if you need one.')) return;
+  for (const key of backupKeys) localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+  showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
+});
+
+renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
+window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

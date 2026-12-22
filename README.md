@@ -1,46 +1,44 @@
-# J.A.R.V.I.S. Personal Assistant
+# J.A.R.V.I.S. Personal Intelligence System
 
-A responsive personal-assistant dashboard deployed on Cloudflare Pages.
+A responsive, local-first personal assistant dashboard deployed on Cloudflare Pages.
 
-## Features
+## What is included
 
-- Groq-backed J.A.R.V.I.S. chat through the same-origin `/api/chat` Pages Function.
-- Optional live web research through Parallel, with secure source links rendered in the interface.
-- In-session conversation context, plus device-local memories, tasks, reminders and finance entries.
-- Browser speech recognition and speech synthesis where supported. Spoken replies are enabled by default, and the preference is saved on the current device.
-- Local daily briefing, calendar event export (`.ics`), local clock and browser notifications while the dashboard is open.
-- Responsive J.A.R.V.I.S. orb effects with a reduced-motion preference.
+- A responsive command-centre layout with an animated J.A.R.V.I.S. orb, accessible controls, reduced-motion support and dark/light appearance.
+- Groq-backed assistant chat with bounded session context and server-side request validation.
+- Live web research through Parallel, returning HTTPS source links.
+- Browser speech input and automatic spoken replies where supported.
+- 100 searchable, categorised assistant command presets across planning, work, career, research, writing, learning, money, personal organisation, creative work and digital workflows.
+- Local tasks and priorities, finance tracking, saved memories and reminders.
+- Focus timer with 25/50/90-minute presets and daily session history.
+- Quick notes with pinning, goal milestones, daily habit check-ins and streaks, and a daily journal.
+- Daily briefing based on local tasks, reminders and recorded finances.
+- Calendar event export as `.ics` files.
+- JSON backup and restore, local data clearing, keyboard shortcuts and persisted appearance/speech preferences.
 
-## Development
+## Local development and verification
 
 ```sh
 npm ci
-npm run check
-npm test
-npm run build
-npm run build:functions
+npm run verify
 npm run preview
 ```
 
-`npm test` runs the API regression suite using Node's built-in test runner. `npm run check` performs JavaScript syntax validation. `npm run build:functions` compiles the Pages Function and emits its route metadata for Direct Upload. `npm run verify` runs all four checks in sequence.
+`npm run verify` performs JavaScript syntax checks, runs the API, command-catalogue and UI regression tests, builds the Vite frontend, and compiles the Cloudflare Pages Function and route manifest.
 
-## Cloudflare deployment
+## Cloudflare Pages
 
-The Pages project is `jarvis-assistant`. The file-based Function at `functions/api/chat.js` handles `POST /api/chat`; Cloudflare Pages compiles the `functions/` directory during deployment.
+The Pages project is `jarvis-assistant`. The file-based Function at `functions/api/chat.js` handles `POST /api/chat`.
 
-Configure these as **Cloudflare Pages production secrets**, never in frontend files:
+Set these as Cloudflare Pages production secrets, not frontend variables:
 
-- `GROQ_API_KEY` — required for assistant replies.
-- `PARALLEL_API_KEY` — required for live web research.
+- `GROQ_API_KEY` — assistant responses.
+- `PARALLEL_API_KEY` — live web research.
 
-The GitHub Actions workflow deploys with Wrangler and expects `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets. Direct Upload deployments must include both the compiled Pages Worker and its `_routes.json` routing configuration in addition to the static assets.
+The GitHub Actions workflow deploys with Wrangler and expects `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets. Direct Upload requires the static assets, compiled Pages Worker and `_routes.json` route configuration together.
 
-## Data and privacy
+## Data, privacy and limitations
 
-Memories, tasks, reminders, finance entries and the speak-replies preference are stored in the browser's local storage. Conversation context is kept in memory for the current page session only. These records are not encrypted cloud storage and do not synchronise between devices. Clearing the browser's site data removes local records.
+Notes, goals, habits, journal entries, tasks, reminders, finance records, focus sessions, memories, and UI preferences are stored in this browser's local storage. Conversation context is held in the current page session only. Data is not encrypted cloud storage and does not synchronise across devices. Use Export backup regularly if the local data matters to you.
 
-API credentials remain server-side. The API validates JSON, request size, same-origin browser requests, and upstream timeouts. Research source links are restricted to HTTPS URLs. Speech and microphone support depend on the browser, device permissions and audio policies.
-
-## Known operational limitation
-
-The chat route is publicly reachable by design. Configure a Cloudflare rate-limiting rule for `POST /api/chat` in the Cloudflare dashboard to protect provider quotas against automated abuse; the application does not claim to implement a globally consistent per-IP rate limiter itself.
+Speech and microphone access depend on browser support and device permissions. Calendar support is `.ics` export, not live calendar sync. Gmail, Google Calendar and weather are not connected to this standalone site. The API route should have a Cloudflare rate-limiting rule configured to protect provider quotas against automated abuse.

@@ -1,0 +1,19 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+test("redesigned dashboard has unique IDs and working in-page navigation targets", () => {
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(ids.length, new Set(ids).size, "HTML IDs must be unique");
+  const idSet = new Set(ids);
+  const links = [...html.matchAll(/href="#([^"]+)"/g)].map((match) => match[1]);
+  for (const target of links) assert.ok(idSet.has(target), `Missing in-page target: ${target}`);
+});
+
+test("core modules and data safety controls are present", () => {
+  for (const id of ["chat-form", "assistant-orb", "tasks-module", "focus-module", "notes-module", "goals-module", "habits-module", "journal-module", "finance-module", "memory-module", "calendar-module", "voice-module", "command-grid", "export-data", "import-data-file", "clear-data"]) {
+    assert.match(html, new RegExp(`id=\"${id}\"`), `Missing ${id}`);
+  }
+});

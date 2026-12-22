@@ -1,49 +1,203 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#07111e">
-  <title>J.A.R.V.I.S. — Personal Assistant</title>
+  <meta name="description" content="J.A.R.V.I.S. — a personal intelligence and productivity command centre.">
+  <meta name="color-scheme" content="dark light">
+  <title>J.A.R.V.I.S. — Personal Intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <div class="shell">
-    <header class="topbar">
-      <a class="brand" href="#home"><span class="brand-mark">J</span><span><b>J.A.R.V.I.S.</b><small>PERSONAL INTELLIGENCE SYSTEM</small></span></a>
-      <div class="top-status"><span class="pulse-dot"></span><span id="system-status">SYSTEM ONLINE</span><span class="clock" id="clock">--:--</span></div>
-    </header>
-    <main id="home">
-      <section class="hero panel">
-        <div class="hero-copy"><p class="eyebrow">YOUR PERSONAL ASSISTANT</p><h1>Good <span id="greeting-time">evening</span>, Sir.</h1><p id="response" class="response" aria-live="polite">All systems are ready. What would you like me to do?</p>
-          <p id="assistant-activity" class="assistant-activity" aria-live="polite">SYSTEM IDLE · STANDING BY</p>
-          <form id="chat-form" class="chat-form"><input id="message" autocomplete="off" placeholder="Give J.A.R.V.I.S. a command…" aria-label="Message JARVIS"><button type="submit" class="primary">SEND <span>↗</span></button><button type="button" id="mic-button" class="icon-button" aria-label="Start voice input" title="Voice input">MIC</button></form>
-          <div class="quick-actions"><button data-prompt="Give me my daily briefing." class="quick">Daily briefing</button><button data-prompt="Help me plan my priorities today." class="quick">Plan my day</button><button data-prompt="Summarise my current tasks." class="quick">My tasks</button></div>
+<body data-theme="dark">
+  <div class="app-shell" id="home">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="#home" aria-label="JARVIS home">
+        <span class="brand-mark">J</span>
+        <span class="brand-copy"><b>J.A.R.V.I.S.</b><small>PERSONAL INTELLIGENCE</small></span>
+      </a>
+      <div class="sidebar-label">WORKSPACE</div>
+      <nav class="side-nav">
+        <a class="nav-link active" href="#command-centre"><span class="nav-symbol">⌂</span>Command centre</a>
+        <a class="nav-link" href="#tasks-module"><span class="nav-symbol">✓</span>Tasks & priorities</a>
+        <a class="nav-link" href="#focus-module"><span class="nav-symbol">◷</span>Focus studio</a>
+        <a class="nav-link" href="#notes-module"><span class="nav-symbol">▤</span>Notes & journal</a>
+        <a class="nav-link" href="#goals-module"><span class="nav-symbol">◎</span>Goals & habits</a>
+        <a class="nav-link" href="#finance-module"><span class="nav-symbol">€</span>Finance</a>
+        <a class="nav-link" href="#command-library"><span class="nav-symbol">⌘</span>Command library <span class="nav-count">100</span></a>
+      </nav>
+      <div class="sidebar-label">PERSONAL SYSTEM</div>
+      <nav class="side-nav">
+        <a class="nav-link" href="#memory-module"><span class="nav-symbol">◈</span>Memory</a>
+        <a class="nav-link" href="#calendar-module"><span class="nav-symbol">▦</span>Calendar & reminders</a>
+        <a class="nav-link" href="#voice-module"><span class="nav-symbol">◖</span>Voice controls</a>
+        <a class="nav-link" href="#integrations-module"><span class="nav-symbol">⌁</span>Integrations</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="privacy-indicator"><span class="privacy-dot"></span><span><b>LOCAL-FIRST MODE</b><small>Your personal data stays in this browser.</small></span></div>
+        <button id="theme-toggle" class="sidebar-action" type="button"><span>◐</span> Switch appearance</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">J</span><b>J.A.R.V.I.S.</b></div>
+        <div class="breadcrumb"><span>PERSONAL SYSTEM</span><i>/</i><b>COMMAND CENTRE</b></div>
+        <div class="topbar-right">
+          <button class="command-shortcut" id="command-shortcut" type="button" title="Open command library"><span>⌘</span> Quick command <kbd>⌘ K</kbd></button>
+          <div class="system-pill"><span class="pulse-dot"></span><span id="system-status">SYSTEM ONLINE</span></div>
+          <time class="clock" id="clock">--:--</time>
         </div>
-        <div class="orb-wrap" id="assistant-orb" data-mode="idle" aria-hidden="true"><div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="orb-sweep"></div><div class="orb-core"><span>J</span></div><div class="orb-wave"><i></i><i></i><i></i><i></i><i></i></div><div class="orb-caption" id="orb-caption">STANDBY</div></div>
+      </header>
+
+      <section id="command-centre" class="welcome-row">
+        <div>
+          <p class="eyebrow">YOUR PERSONAL INTELLIGENCE SYSTEM</p>
+          <h1>Good <span id="greeting-time">evening</span>, Sir.</h1>
+          <p class="welcome-subtitle">Your workspace is ready. What shall we accomplish?</p>
+        </div>
+        <div class="date-chip"><span class="date-icon">◷</span><span id="date-stat">Loading date</span></div>
       </section>
-      <section class="stats-grid">
-        <article class="stat panel"><span class="stat-label">LOCAL TIME</span><strong id="time-stat">--:--</strong><small id="date-stat">Loading date</small></article>
-        <article class="stat panel"><span class="stat-label">OPEN TASKS</span><strong id="task-stat">0</strong><small>Across your task list</small></article>
-        <article class="stat panel"><span class="stat-label">FINANCE BALANCE</span><strong id="balance-stat">€0.00</strong><small>Locally tracked</small></article>
-        <article class="stat panel"><span class="stat-label">MEMORY</span><strong id="memory-stat">0</strong><small>Saved on this device</small></article>
+
+      <section class="hero-grid">
+        <article class="command-panel panel">
+          <div class="panel-kicker"><span class="live-line"></span> J.A.R.V.I.S. CORE · READY FOR INPUT</div>
+          <div class="assistant-row">
+            <div class="assistant-copy">
+              <div class="response-shell"><p id="response" class="response" aria-live="polite">All systems are ready. What would you like me to do?</p></div>
+              <p id="assistant-activity" class="assistant-activity" aria-live="polite">SYSTEM IDLE · STANDING BY</p>
+            </div>
+            <div class="orb-wrap" id="assistant-orb" data-mode="idle" aria-hidden="true">
+              <div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="orb-sweep"></div>
+              <div class="orb-core"><span>J</span></div><div class="orb-wave"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="orb-caption" id="orb-caption">STANDBY</div>
+            </div>
+          </div>
+          <form id="chat-form" class="chat-form">
+            <label class="sr-only" for="message">Message J.A.R.V.I.S.</label>
+            <input id="message" autocomplete="off" maxlength="4000" placeholder="Ask anything, give a command, or plan your next move…">
+            <button type="submit" class="send-button">SEND <span>↗</span></button>
+            <button type="button" id="mic-button" class="mic-button" aria-label="Start voice input" title="Voice input">◖</button>
+          </form>
+          <div class="hero-footer"><span>ENTER TO SEND</span><span>VOICE INPUT AVAILABLE</span><span>AI RESPONSE · LIVE RESEARCH</span></div>
+        </article>
+        <aside class="system-panel panel">
+          <div class="system-panel-head"><div><p class="eyebrow">SYSTEM OVERVIEW</p><h2>At a glance</h2></div><span class="status-badge"><i></i> OPERATIONAL</span></div>
+          <div class="system-metric"><span class="metric-orb cyan">◷</span><span><small>LOCAL TIME</small><b id="time-stat">--:--</b></span><em>LIVE</em></div>
+          <div class="system-metric"><span class="metric-orb green">✓</span><span><small>OPEN TASKS</small><b id="task-stat">0</b></span><em>LOCAL</em></div>
+          <div class="system-metric"><span class="metric-orb violet">€</span><span><small>FINANCE BALANCE</small><b id="balance-stat">€0.00</b></span><em>LOCAL</em></div>
+          <div class="system-metric"><span class="metric-orb amber">◈</span><span><small>SAVED MEMORIES</small><b id="memory-stat">0</b></span><em>LOCAL</em></div>
+          <div class="system-note"><span>✦</span> All core dashboard tools are running locally on this device.</div>
+        </aside>
       </section>
-      <section class="section-heading"><div><p class="eyebrow">COMMAND CENTRE</p><h2>Your workspace</h2></div><span class="local-note">Private device storage</span></section>
-      <section class="workspace-grid">
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">01</span><h3>Memory</h3></div><span class="tag local">LOCAL</span></div><p>Save useful facts and preferences for future conversations on this device.</p><form id="memory-form" class="stack-form"><input id="memory-input" maxlength="300" placeholder="Remember that…" aria-label="Memory to save"><button class="secondary" type="submit">Save memory</button></form><ul id="memory-list" class="compact-list"></ul></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">02</span><h3>Tasks & priorities</h3></div><span class="tag local">LOCAL</span></div><p>Keep track of what needs doing and mark work complete.</p><form id="task-form" class="inline-form"><input id="task-input" maxlength="160" placeholder="Add a task…" aria-label="New task"><button class="secondary" type="submit">Add</button></form><ul id="task-list" class="task-list"></ul></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">03</span><h3>Finance tracker</h3></div><span class="tag local">LOCAL</span></div><p>Record income and expenses. Entries remain in this browser.</p><form id="finance-form" class="inline-form"><input id="finance-label" maxlength="80" placeholder="Description" aria-label="Transaction description"><input id="finance-amount" type="number" step="0.01" min="0.01" placeholder="€ Amount" aria-label="Amount"><select id="finance-type" aria-label="Transaction type"><option value="income">Income</option><option value="expense">Expense</option></select><button class="secondary" type="submit">Add</button></form><div class="finance-total"><span>Net balance</span><strong id="finance-total">€0.00</strong></div><ul id="finance-list" class="compact-list"></ul></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">04</span><h3>Calendar</h3></div><span class="tag local">DEVICE</span></div><p>Create an event and export it to your device calendar.</p><form id="calendar-form" class="stack-form"><input id="event-title" maxlength="100" placeholder="Event title" required><input id="event-date" type="datetime-local" required><button class="secondary" type="submit">Create calendar file</button></form><p class="subtle" id="calendar-message">Exports an .ics file. Live Google Calendar sync requires server-side OAuth setup.</p></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">05</span><h3>Daily briefing</h3></div><span class="tag ready">READY</span></div><p>Generate a briefing from your tasks, local time and tracked finances.</p><button id="briefing-button" class="secondary">Prepare my briefing</button><div id="briefing-output" class="briefing-output" aria-live="polite">Your briefing will appear here.</div></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">06</span><h3>Voice assistant</h3></div><span class="tag device">BROWSER</span></div><p>Use speech recognition to dictate and text-to-speech to hear replies.</p><div class="button-row"><button id="voice-toggle" class="secondary" aria-pressed="true">Speak replies: On</button><button id="speak-last" class="ghost">Read last reply</button></div><p class="subtle">Voice support depends on your browser and device permissions.</p></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">07</span><h3>Web research</h3></div><span class="tag setup">API KEY REQUIRED</span></div><p>J.A.R.V.I.S. can search the live web through Parallel Search. Results are retrieved server-side and supplied to the AI with source links.</p><div class="integration-line"><span>Search provider</span><strong>PARALLEL · EU ENDPOINT</strong></div><p class="subtle">Add <code>PARALLEL_API_KEY</code> to Netlify environment variables to activate live research. The key is never exposed to the browser.</p></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">08</span><h3>Weather & status</h3></div><span class="tag setup">SETUP NEEDED</span></div><p>Your dashboard clock and date are live. Live weather requires a server-side weather API connection.</p><div class="integration-line"><span>Weather feed</span><strong>Not connected</strong></div><p class="subtle">No weather conditions are invented or displayed as live data.</p></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">09</span><h3>Proactive reminders</h3></div><span class="tag device">BROWSER</span></div><p>Enable browser notifications for reminders while this site is open.</p><form id="reminder-form" class="inline-form"><input id="reminder-text" maxlength="120" placeholder="Reminder…" aria-label="Reminder text"><input id="reminder-time" type="datetime-local" aria-label="Reminder time"><button class="secondary" type="submit">Set</button></form><button id="notification-permission" class="ghost">Enable notifications</button><ul id="reminder-list" class="compact-list"></ul></article>
-        <article class="panel module"><div class="module-head"><div><span class="module-icon">10</span><h3>J.A.R.V.I.S. protocol</h3></div><span class="tag ready">ACTIVE</span></div><p>Clear, composed British assistant personality, carried through the existing Groq chat service.</p><div class="integration-line"><span>AI model service</span><strong id="ai-status">Existing chat backend</strong></div><p class="subtle">Long-term cross-device memory and connected app actions need secure server-side integration credentials.</p></article>
+
+      <section class="quick-start-section">
+        <div class="section-title"><div><p class="eyebrow">FAST ACCESS</p><h2>Quick actions</h2></div><span class="section-hint">One tap to get moving</span></div>
+        <div class="quick-start-grid">
+          <button class="quick-tile" data-prompt="Give me a concise daily briefing based on my local tasks, reminders and tracked finances." type="button"><span class="tile-icon cyan-bg">◷</span><span><b>Daily briefing</b><small>Review your day</small></span><i>↗</i></button>
+          <button class="quick-tile" data-prompt="Help me identify my three highest-impact priorities and build a realistic plan for today." type="button"><span class="tile-icon blue-bg">◎</span><span><b>Plan my day</b><small>Set clear priorities</small></span><i>↗</i></button>
+          <button class="quick-tile" data-prompt="Help me break my biggest current goal into manageable milestones and next actions." type="button"><span class="tile-icon violet-bg">↗</span><span><b>Make progress</b><small>Move a goal forward</small></span><i>↗</i></button>
+          <button class="quick-tile" data-prompt="Research the latest information on the topic I provide, prioritise reliable sources and cite them." type="button"><span class="tile-icon green-bg">⌕</span><span><b>Research</b><small>Find reliable sources</small></span><i>↗</i></button>
+        </div>
       </section>
-      <footer><span>J.A.R.V.I.S. PERSONAL SYSTEM</span><span>Local data stays in this browser unless you send it in a chat.</span></footer>
+
+      <section class="content-section" id="workspace">
+        <div class="section-title"><div><p class="eyebrow">PERSONAL WORKSPACE</p><h2>Your operating system</h2></div><span class="section-hint">Tools that work without external accounts</span></div>
+        <div class="workspace-grid">
+          <article id="tasks-module" class="module panel span-2">
+            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">✓</span><div><h3>Tasks & priorities</h3><p>Capture work, clear the queue, keep momentum.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="task-form" class="form-row"><input id="task-input" maxlength="160" placeholder="What needs to get done?" aria-label="New task"><button class="button-primary" type="submit">Add task +</button></form>
+            <ul id="task-list" class="task-list"></ul>
+          </article>
+          <article id="focus-module" class="module panel focus-module">
+            <div class="module-head"><div class="module-title"><span class="module-icon violet-bg">◷</span><div><h3>Focus studio</h3><p>Protect your attention.</p></div></div><span class="tag local">LOCAL</span></div>
+            <div class="focus-display"><div class="focus-ring"><div><strong id="focus-clock">25:00</strong><small id="focus-status">READY TO FOCUS</small></div></div></div>
+            <div class="focus-presets"><button data-focus-minutes="25" class="preset active" type="button">25 MIN</button><button data-focus-minutes="50" class="preset" type="button">50 MIN</button><button data-focus-minutes="90" class="preset" type="button">90 MIN</button></div>
+            <div class="button-row focus-actions"><button id="focus-start" class="button-primary" type="button">Start focus</button><button id="focus-reset" class="button-quiet" type="button">Reset</button></div>
+            <div class="focus-foot"><span>SESSIONS TODAY</span><b id="focus-sessions">0</b></div>
+          </article>
+          <article id="notes-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon blue-bg">▤</span><div><h3>Quick notes</h3><p>Keep important thoughts close.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="note-form" class="stack-form"><input id="note-title" maxlength="70" placeholder="Note title" aria-label="Note title"><textarea id="note-body" rows="3" maxlength="1200" placeholder="Write a note…" aria-label="Note content"></textarea><button class="button-primary" type="submit">Save note</button></form>
+            <ul id="note-list" class="record-list"></ul>
+          </article>
+          <article id="goals-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon violet-bg">◎</span><div><h3>Goals & milestones</h3><p>Turn ambition into measurable progress.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="goal-form" class="form-row"><input id="goal-title" maxlength="90" placeholder="Add a goal…" aria-label="New goal"><button class="button-primary" type="submit">Create</button></form>
+            <ul id="goal-list" class="record-list"></ul>
+          </article>
+          <article id="habits-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon green-bg">✦</span><div><h3>Habit tracker</h3><p>Small actions, repeated consistently.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="habit-form" class="form-row"><input id="habit-title" maxlength="70" placeholder="New daily habit…" aria-label="New habit"><button class="button-primary" type="submit">Add</button></form>
+            <ul id="habit-list" class="record-list"></ul>
+          </article>
+          <article id="journal-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon amber-bg">✎</span><div><h3>Daily journal</h3><p>Capture what happened and what you learned.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="journal-form" class="stack-form"><textarea id="journal-entry" rows="3" maxlength="2000" placeholder="What is on your mind today?" aria-label="Journal entry"></textarea><button class="button-primary" type="submit">Save today's entry</button></form>
+            <div id="journal-list" class="record-list"></div>
+          </article>
+          <article id="finance-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon green-bg">€</span><div><h3>Finance tracker</h3><p>Track money in and money out.</p></div></div><span class="tag local">LOCAL</span></div>
+            <div class="finance-total"><span>NET BALANCE</span><strong id="finance-total">€0.00</strong></div>
+            <form id="finance-form" class="form-grid"><input id="finance-label" maxlength="80" placeholder="Description" aria-label="Transaction description"><input id="finance-amount" type="number" step="0.01" min="0.01" placeholder="€ Amount" aria-label="Amount"><select id="finance-type" aria-label="Transaction type"><option value="income">Income</option><option value="expense">Expense</option></select><button class="button-primary" type="submit">Add entry</button></form>
+            <ul id="finance-list" class="record-list"></ul>
+          </article>
+          <article id="memory-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◈</span><div><h3>Memory vault</h3><p>Keep useful preferences and context on this device.</p></div></div><span class="tag local">LOCAL</span></div>
+            <form id="memory-form" class="form-row"><input id="memory-input" maxlength="300" placeholder="Remember that…" aria-label="Memory to save"><button class="button-primary" type="submit">Save</button></form>
+            <ul id="memory-list" class="record-list"></ul>
+          </article>
+          <article id="calendar-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon blue-bg">▦</span><div><h3>Calendar & reminders</h3><p>Export events and keep local reminders.</p></div></div><span class="tag device">DEVICE</span></div>
+            <form id="calendar-form" class="stack-form"><input id="event-title" maxlength="100" placeholder="Event title" required><input id="event-date" type="datetime-local" required><button class="button-quiet" type="submit">Export calendar file (.ics)</button></form>
+            <p class="subtle" id="calendar-message">Calendar export uses your device's local time.</p>
+            <div class="divider"></div>
+            <form id="reminder-form" class="form-grid"><input id="reminder-text" maxlength="120" placeholder="Reminder…" aria-label="Reminder text"><input id="reminder-time" type="datetime-local" aria-label="Reminder time"><button class="button-primary" type="submit">Set reminder</button></form>
+            <button id="notification-permission" class="text-button" type="button">Enable browser notifications</button>
+            <ul id="reminder-list" class="record-list"></ul>
+          </article>
+          <article id="briefing-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon amber-bg">✧</span><div><h3>Daily briefing</h3><p>A grounded overview of your local workspace.</p></div></div><span class="tag ready">READY</span></div>
+            <button id="briefing-button" class="button-primary" type="button">Prepare my briefing</button>
+            <div id="briefing-output" class="briefing-output" aria-live="polite">Your briefing will appear here.</div>
+          </article>
+          <article id="voice-module" class="module panel">
+            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◖</span><div><h3>Voice assistant</h3><p>Speak commands and hear J.A.R.V.I.S. respond.</p></div></div><span class="tag device">BROWSER</span></div>
+            <div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button></div>
+            <p class="subtle">Voice support depends on browser and device permissions. Use the microphone button beside the command field.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="command-library" class="library-section">
+        <div class="section-title"><div><p class="eyebrow">100 READY-TO-RUN PROMPTS</p><h2>Command library</h2><p class="section-description">A curated toolkit for planning, work, research, writing, learning and everyday decisions.</p></div><span class="library-count">100 <small>COMMANDS</small></span></div>
+        <div class="library-controls"><label class="library-search"><span>⌕</span><input id="command-search" type="search" placeholder="Search 100 commands…" aria-label="Search command library"></label><select id="command-category" aria-label="Filter command category"><option value="all">All categories</option><option value="Planning">Planning</option><option value="Work">Work</option><option value="Career">Career</option><option value="Research">Research</option><option value="Writing">Writing</option><option value="Learning">Learning</option><option value="Money">Money</option><option value="Personal">Personal</option><option value="Creative">Creative</option><option value="Digital">Digital</option></select><span id="command-results" class="results-count">100 commands</span></div>
+        <div id="command-grid" class="command-grid"></div>
+        <p id="command-empty" class="empty-state" hidden>No matching commands. Try another search.</p>
+      </section>
+
+      <section id="integrations-module" class="integration-section">
+        <div class="section-title"><div><p class="eyebrow">CONNECTED SERVICES</p><h2>Integrations & system health</h2></div><span class="section-hint">Verified status only</span></div>
+        <div class="integration-grid">
+          <article class="integration-card panel"><span class="integration-icon">✧</span><div><b>AI conversation</b><small id="ai-status">Cloudflare Pages · Groq backend</small></div><span class="tag ready">CONNECTED</span></article>
+          <article class="integration-card panel"><span class="integration-icon">⌕</span><div><b>Live web research</b><small>Parallel search via server-side function</small></div><span class="tag ready">CONNECTED</span></article>
+          <article class="integration-card panel"><span class="integration-icon">☁</span><div><b>Weather feed</b><small>Not connected to this standalone dashboard</small></div><span class="tag setup">NOT CONNECTED</span></article>
+          <article class="integration-card panel"><span class="integration-icon">▦</span><div><b>Google Calendar & Gmail</b><small>Requires separate OAuth integration</small></div><span class="tag setup">NOT CONNECTED</span></article>
+        </div>
+      </section>
+
+      <section class="data-tools panel">
+        <div><p class="eyebrow">YOUR DATA · YOUR CONTROL</p><h2>Backup & preferences</h2><p>Export a copy of your local workspace or restore a previous backup on this device.</p></div>
+        <div class="data-actions"><button id="export-data" class="button-quiet" type="button">Export backup</button><button id="import-data-trigger" class="button-quiet" type="button">Import backup</button><input id="import-data-file" type="file" accept="application/json,.json" hidden><button id="clear-data" class="danger-button" type="button">Clear local data</button></div>
+      </section>
+
+      <footer class="footer"><span>J.A.R.V.I.S. PERSONAL INTELLIGENCE SYSTEM</span><span>LOCAL-FIRST · BUILT FOR FOCUS</span></footer>
     </main>
   </div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   <script type="module" src="main.js"></script>
 </body>
 </html>
