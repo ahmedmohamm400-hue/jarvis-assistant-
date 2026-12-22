@@ -163,3 +163,8 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 #assistant-orb[data-mode=speaking] .orb-plasma { border-color:rgba(117,255,219,.82); box-shadow:0 0 38px rgba(76,255,198,.34),inset 0 0 30px rgba(76,255,198,.2); animation-duration:1.2s; }
 #assistant-orb[data-mode=researching] .orb-plasma { border-color:rgba(99,187,255,.78); animation-duration:2.2s; }
 @media (prefers-reduced-motion: reduce) { #assistant-orb .orb-plasma, #assistant-orb .orb-plasma::before { animation:none; } }
+
+/* Canvas orb replaces the old CSS rings */
+#assistant-orb .orb-canvas{position:absolute;inset:-8%;width:116%;height:116%;pointer-events:none;z-index:2}
+#assistant-orb.has-canvas::before{display:none}
+#assistant-orb.has-canvas .orb-ring,#assistant-orb.has-canvas .orb-sweep,#assistant-orb.has-canvas .orb-core,#assistant-orb.has-canvas .orb-wave{visibility:hidden}
