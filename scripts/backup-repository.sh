@@ -26,8 +26,8 @@ mkdir -p "$DEST"
 # Bundle contains Git objects and all local refs (branches and tags), unlike a source ZIP.
 git bundle create "$DEST/repository.bundle" --all
 git bundle verify "$DEST/repository.bundle"
-# Human-readable source snapshot for quick inspection; the bundle remains authoritative.
-git archive --format=tar.gz --output="$DEST/source.tar.gz" "$COMMIT"
+# Use a portable tar stream and gzip rather than relying on a tar.gz archive format name.
+git archive --format=tar "$COMMIT" | gzip -n > "$DEST/source.tar.gz"
 
 cat > "$DEST/backup-info.txt" <<EOF
 J.A.R.V.I.S. repository recovery backup
@@ -41,11 +41,14 @@ Contents: repository.bundle (full Git history and refs), source.tar.gz (source s
 Secrets: intentionally excluded; restore credentials separately through the relevant provider.
 EOF
 
-(
-  cd "$DEST"
-  sha256sum repository.bundle source.tar.gz backup-info.txt > SHA256SUMS
-  sha256sum --check SHA256SUMS
-)
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$DEST" && sha256sum repository.bundle source.tar.gz backup-info.txt > SHA256SUMS && sha256sum --check SHA256SUMS)
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$DEST" && shasum -a 256 repository.bundle source.tar.gz backup-info.txt > SHA256SUMS && shasum -a 256 --check SHA256SUMS)
+else
+  echo "No SHA-256 utility found (need sha256sum or shasum)." >&2
+  exit 1
+fi
 
 echo "Backup verified: $DEST"
 echo "Store a second copy of this directory in a separate trusted location."
