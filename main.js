@@ -765,76 +765,111 @@ bind('speak-last', 'click', () => {
 bind('mic-button', 'click', () => {
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
-    respond('Voice recognition is not supported by this browser. You can still type your commands.');
+    respond('Voice recognition is not available in this browser. Please use Safari with microphone permission enabled, or type your command.');
     return;
   }
 
   if (recognition) {
-    recognition.stop();
+    try { recognition.stop(); } catch (error) { console.warn('Voice stop failed.', error); }
     return;
   }
 
   try {
+    // Stop any previous spoken reply before opening the microphone.
     speechGeneration += 1;
+    speechRequestController?.abort();
+    speechRequestController = null;
+    if (currentSpeechAudio) currentSpeechAudio.pause();
+    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+    currentSpeechAudio = null;
+    currentSpeechUrl = '';
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    recognition = new SpeechRecognitionAPI();
-    recognition.lang = 'en-GB';
-    recognition.continuous = false;
+
+    const activeRecognition = new SpeechRecognitionAPI();
+    recognition = activeRecognition;
+    activeRecognition.lang = 'en-GB';
+    activeRecognition.continuous = false;
+    activeRecognition.interimResults = true;
+    activeRecognition.maxAlternatives = 1;
     const messageInput = $('message');
     if (messageInput) messageInput.value = '';
-    recognition.interimResults = false;
     voiceInputPending = true;
 
-    recognition.onstart = () => {
+    const resetVoiceControls = () => {
+      if (recognition === activeRecognition) recognition = null;
+      voiceInputPending = false;
+      setText('mic-button', 'MIC');
+      const button = $('mic-button');
+      if (button) {
+        button.setAttribute('aria-pressed', 'false');
+        button.setAttribute('aria-label', 'Start voice input');
+        button.title = 'Voice input';
+      }
+    };
+
+    activeRecognition.onstart = () => {
+      if (recognition !== activeRecognition) return;
       setText('mic-button', 'STOP');
       setAssistantMode('listening');
       const button = $('mic-button');
-      if (button) button.setAttribute('aria-pressed', 'true');
+      if (button) {
+        button.setAttribute('aria-pressed', 'true');
+        button.setAttribute('aria-label', 'Stop voice input');
+        button.title = 'Stop listening';
+      }
       lastReply = 'I’m listening, Sir.';
       renderResponse(lastReply);
     };
 
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) {
-        const input = $('message');
-        if (input) input.value = transcript;
+    activeRecognition.onresult = (event) => {
+      if (recognition !== activeRecognition) return;
+      let transcript = '';
+      for (let index = event.resultIndex || 0; index < event.results.length; index += 1) {
+        transcript += event.results[index][0]?.transcript || '';
       }
+      if (transcript.trim() && messageInput) messageInput.value = transcript.trim();
     };
 
-    recognition.onerror = (event) => {
-      voiceInputPending = false;
-      if (event.error !== 'aborted' && event.error !== 'no-speech') {
-        lastReply = 'Voice input was unavailable. Please check microphone permission and try again.';
+    activeRecognition.onerror = (event) => {
+      if (recognition !== activeRecognition) return;
+      const error = event.error || 'unknown';
+      resetVoiceControls();
+      if (error === 'no-speech') {
+        lastReply = 'I didn’t catch that. Tap the microphone and try again, Sir.';
         renderResponse(lastReply);
+        setAssistantMode('idle');
+      } else if (error === 'not-allowed' || error === 'service-not-allowed') {
+        respond('Microphone access is blocked. Allow microphone access for this website in iPhone Settings, then try again.');
+      } else if (error !== 'aborted') {
+        respond('Voice input stopped unexpectedly. Tap the microphone to start a fresh session.');
       }
     };
 
-    recognition.onend = () => {
+    activeRecognition.onend = () => {
+      if (recognition !== activeRecognition) return;
       const shouldSend = voiceInputPending;
-      voiceInputPending = false;
-      recognition = null;
-      setText('mic-button', 'MIC');
-      const button = $('mic-button');
-      if (button) button.setAttribute('aria-pressed', 'false');
-
-      const input = $('message');
-      const transcript = input?.value?.trim();
+      const transcript = messageInput?.value?.trim() || '';
+      resetVoiceControls();
       if (shouldSend && transcript) {
-        if (input) input.value = '';
+        if (messageInput) messageInput.value = '';
         void talk(transcript);
       } else {
         setAssistantMode('idle');
       }
     };
 
-    recognition.start();
+    activeRecognition.start();
   } catch (error) {
     recognition = null;
     voiceInputPending = false;
     setText('mic-button', 'MIC');
+    const button = $('mic-button');
+    if (button) {
+      button.setAttribute('aria-pressed', 'false');
+      button.setAttribute('aria-label', 'Start voice input');
+    }
     console.warn('J.A.R.V.I.S. could not start voice recognition.', error);
-    respond('I could not start voice input. Please check microphone permission and try again.');
+    respond('I could not start the microphone. Check Safari microphone permission and tap the microphone again.');
   }
 });
 
