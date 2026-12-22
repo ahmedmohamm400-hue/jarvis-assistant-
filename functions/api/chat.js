@@ -18,7 +18,7 @@ function buildSearchQueries(message) {
 
 async function searchWeb(message, env) {
   if (!env.PARALLEL_API_KEY) {
-    const error = new Error("Live web search is not activated yet. Add PARALLEL_API_KEY in Netlify → Site configuration → Environment variables, then redeploy.");
+    const error = new Error("Live web search is not activated yet. Add PARALLEL_API_KEY as a Cloudflare Pages production secret, then redeploy.");
     error.statusCode = 503;
     throw error;
   }
@@ -67,8 +67,6 @@ async function searchWeb(message, env) {
 
 export async function onRequestPost({ request, env }) {
   try {
-    if (!env.GROQ_API_KEY) return new Response(JSON.stringify({ reply: "The AI service is not configured." }), { status: 500, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-    
     if (!env.GROQ_API_KEY) return new Response(JSON.stringify({ reply: "The AI service is not configured." }), { status: 500, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     let body;
     try { body = await request.json(); } catch { return new Response(JSON.stringify({ reply: "Invalid request body." }), { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }); }
