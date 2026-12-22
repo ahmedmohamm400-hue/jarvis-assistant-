@@ -29,6 +29,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check JavaScript
+        run: npm run check
+
+      - name: Run regression tests
+        run: npm test
+
       - name: Build JARVIS
         run: npm run build
 

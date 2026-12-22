@@ -91,26 +91,32 @@ const state = {
   reminders: cleanReminders(storage.get('reminders', []))
 };
 
-let speakReplies = true;
+let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
 let chatPending = false;
+let conversationHistory = [];
+let speechGeneration = 0;
 let recognition = null;
 let voiceInputPending = false;
 let reminderTimer = null;
 let assistantModeTimer = null;
 
 const assistantModes = {
-  idle: ['STANDBY', 'SYSTEM IDLE Â· STANDING BY'],
-  listening: ['LISTENING', 'MICROPHONE ACTIVE Â· LISTENING'],
+  idle: ['STANDBY', 'SYSTEM IDLE · STANDING BY'],
+  listening: ['LISTENING', 'MICROPHONE ACTIVE · LISTENING'],
   thinking: ['THINKING', 'PROCESSING YOUR REQUEST'],
   speaking: ['SPEAKING', 'VOICE OUTPUT ACTIVE'],
-  researching: ['RESEARCHING', 'LIVE WEB SEARCH Â· PARALLEL SEARCH'],
+  researching: ['RESEARCHING', 'LIVE WEB SEARCH · PARALLEL SEARCH'],
   responding: ['READY', 'RESPONSE READY'],
   alert: ['ATTENTION', 'A REMINDER NEEDS YOUR ATTENTION'],
-  error: ['ATTENTION', 'CONNECTION ISSUE Â· CHECK THE RESPONSE']
+  error: ['ATTENTION', 'CONNECTION ISSUE · CHECK THE RESPONSE']
 };
 
 function setAssistantMode(mode, detail = '') {
+  if (assistantModeTimer !== null) {
+    window.clearTimeout(assistantModeTimer);
+    assistantModeTimer = null;
+  }
   const safeMode = Object.hasOwn(assistantModes, mode) ? mode : 'idle';
   const orb = $('assistant-orb');
   if (orb) {
@@ -126,7 +132,10 @@ function setAssistantMode(mode, detail = '') {
 
 function returnToIdle(delay = 0) {
   if (assistantModeTimer !== null) window.clearTimeout(assistantModeTimer);
-  assistantModeTimer = window.setTimeout(() => setAssistantMode('idle'), delay);
+  assistantModeTimer = window.setTimeout(() => {
+    assistantModeTimer = null;
+    setAssistantMode('idle');
+  }, delay);
 }
 
 function isResearchRequest(message) {
@@ -182,36 +191,120 @@ function saveState(key) {
   return saved;
 }
 
-function respond(message) {
+function safeExternalUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function renderResponse(message, sources = []) {
+  const element = $('response');
+  if (!element) return;
+  const text = String(message ?? '');
+  element.replaceChildren();
+  const linkPattern = /\[([^\]]{1,180})\]\((https:\/\/[^)\s]+)\)/g;
+  let cursor = 0;
+  let match;
+  while ((match = linkPattern.exec(text))) {
+    element.append(document.createTextNode(text.slice(cursor, match.index)));
+    const href = safeExternalUrl(match[2]);
+    if (href) {
+      const link = document.createElement('a');
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = match[1];
+      element.append(link);
+    } else {
+      element.append(document.createTextNode(match[0]));
+    }
+    cursor = linkPattern.lastIndex;
+  }
+  element.append(document.createTextNode(text.slice(cursor)));
+
+  const validSources = Array.isArray(sources)
+    ? sources.map((source) => ({ title: asText(source?.title, 180), url: safeExternalUrl(source?.url) }))
+        .filter((source) => source.url).slice(0, 6)
+    : [];
+  if (validSources.length) {
+    const block = document.createElement('span');
+    block.className = 'response-sources';
+    block.append(document.createTextNode('\n\nSources: '));
+    validSources.forEach((source, index) => {
+      if (index) block.append(document.createTextNode(' · '));
+      const link = document.createElement('a');
+      link.href = source.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = source.title || new URL(source.url).hostname;
+      block.append(link);
+    });
+    element.append(block);
+  }
+}
+
+function respond(message, options = {}) {
   const text = String(message ?? '').trim();
   if (!text) return;
 
   lastReply = text;
-  setText('response', text);
-  if (speakReplies) speak(text);
-  else {
+  renderResponse(text, options.sources);
+  if (speakReplies && options.speak !== false) speak(text);
+  else if (!options.preserveMode) {
     setAssistantMode('responding');
     returnToIdle(1_100);
   }
 }
 
+function speechText(message) {
+  return String(message ?? '')
+    .replace(/```[\s\S]*?```/g, ' code omitted ')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[`*_#>]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 3_500);
+}
+
 function speak(message) {
   if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-    setText('response', `${message}\n\nSpeech output is not supported by this browser.`);
-    return;
+    setText('assistant-activity', 'SPEECH OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
+    return false;
   }
+  const spoken = speechText(message);
+  if (!spoken) return false;
 
   try {
+    const generation = ++speechGeneration;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(message);
+    const utterance = new SpeechSynthesisUtterance(spoken);
     utterance.lang = 'en-GB';
-    utterance.rate = 0.98;
-    utterance.onstart = () => setAssistantMode('speaking');
-    utterance.onend = () => setAssistantMode('idle');
-    utterance.onerror = () => setAssistantMode('idle');
+    utterance.rate = 0.96;
+    utterance.pitch = 0.96;
+    const voices = window.speechSynthesis.getVoices();
+    const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang))
+      || voices.find((voice) => /^en/i.test(voice.lang));
+    if (preferredVoice) utterance.voice = preferredVoice;
+    utterance.onstart = () => {
+      if (generation === speechGeneration) setAssistantMode('speaking');
+    };
+    utterance.onend = () => {
+      if (generation === speechGeneration) setAssistantMode('idle');
+    };
+    utterance.onerror = () => {
+      if (generation === speechGeneration) setAssistantMode('idle');
+    };
     window.speechSynthesis.speak(utterance);
+    return true;
   } catch (error) {
     console.warn('J.A.R.V.I.S. speech output failed.', error);
+    setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
+    return false;
   }
 }
 
@@ -263,7 +356,7 @@ function renderTasks() {
         <li class="${task.done ? 'done' : ''}">
           <input class="task-check" type="checkbox" data-task="${escapeHTML(task.id)}" ${task.done ? 'checked' : ''} aria-label="Mark ${escapeHTML(task.text)} complete">
           <span class="task-text">${escapeHTML(task.text)}</span>
-          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">Ã</button>
+          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">×</button>
         </li>`).join('')
     : '<li class="empty">No tasks yet.</li>';
 
@@ -284,8 +377,8 @@ function renderFinances() {
   list.innerHTML = state.transactions.length
     ? state.transactions.slice(-5).reverse().map((transaction) => `
         <li>
-          <span>${escapeHTML(transaction.label)} Â· ${transaction.type === 'income' ? '+' : 'â'}${formatMoney(transaction.amount)}</span>
-          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">Ã</button>
+          <span>${escapeHTML(transaction.label)} · ${transaction.type === 'income' ? '+' : '−'}${formatMoney(transaction.amount)}</span>
+          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">×</button>
         </li>`).join('')
     : '<li class="empty">No transactions recorded.</li>';
 }
@@ -297,8 +390,8 @@ function renderReminders() {
   list.innerHTML = state.reminders.length
     ? state.reminders.map((reminder) => `
         <li>
-          <span>${escapeHTML(reminder.text)} Â· ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
-          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">Ã</button>
+          <span>${escapeHTML(reminder.text)} · ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
+          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">×</button>
         </li>`).join('')
     : '<li class="empty">No reminders set.</li>';
 }
@@ -318,8 +411,8 @@ function setChatBusy(busy) {
   const submitButton = $('chat-form')?.querySelector('button[type="submit"]');
   if (submitButton) {
     submitButton.disabled = busy;
-    if (busy) submitButton.textContent = 'SENDINGâ¦';
-    else submitButton.innerHTML = 'SEND <span>â</span>';
+    if (busy) submitButton.textContent = 'SENDING…';
+    else submitButton.innerHTML = 'SEND <span>↗</span>';
   }
 
   document.querySelectorAll('[data-prompt]').forEach((button) => {
@@ -336,12 +429,12 @@ async function talk(message) {
   setAssistantMode(
     researchRequested ? 'researching' : 'thinking',
     researchRequested
-      ? 'SEARCHING THE WEB Â· PARALLEL SEARCH'
-      : 'ANALYSING YOUR REQUEST Â· PLEASE WAIT'
+      ? 'SEARCHING THE WEB · PARALLEL SEARCH'
+      : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
   );
   setText('response', researchRequested
-    ? 'Iâm searching the web now, Sir. Iâll ground the answer in current sources and provide links.'
-    : 'One moment, Sirâ¦');
+    ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
+    : 'One moment, Sir…');
 
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
@@ -352,7 +445,8 @@ async function talk(message) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: prompt,
-        memories: state.memories.slice(-20)
+        memories: state.memories.slice(-10),
+        history: conversationHistory.slice(-8)
       }),
       signal: controller.signal
     });
@@ -370,13 +464,16 @@ async function talk(message) {
     }
 
     const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
-    respond(reply || 'I received an empty response from the chat service. Please try again.');
+    const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
+    conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
+    if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
+    respond(finalReply, { sources: data.sources });
   } catch (error) {
     if (error?.name === 'AbortError') {
       respond('The request took too long and was stopped. Please try again.');
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
-      respond(`Iâm afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
+      respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
       setAssistantMode('error');
       returnToIdle(3_500);
     }
@@ -558,7 +655,7 @@ bind('calendar-form', 'submit', (event) => {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  setText('calendar-message', 'Calendar file created. Open the .ics file to add the event to your calendar. Times are exported as your deviceâs local time.');
+  setText('calendar-message', 'Calendar file created. Open the .ics file to add the event to your calendar. Times are exported as your device’s local time.');
 });
 
 bind('briefing-button', 'click', () => {
@@ -569,7 +666,7 @@ bind('briefing-button', 'click', () => {
   const balance = getBalance();
   const greeting = now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening';
   const taskSummary = pending.length
-    ? pending.map((task) => `â¢ ${task.text}`).join('\n')
+    ? pending.map((task) => `• ${task.text}`).join('\n')
     : 'Your task list is clear.';
   const reminderSummary = dueReminders.length
     ? `\n\nYou have ${dueReminders.length} upcoming reminder${dueReminders.length === 1 ? '' : 's'}.`
@@ -579,18 +676,25 @@ bind('briefing-button', 'click', () => {
     'briefing-output',
     `Good ${greeting}, Sir.\n\nYou have ${pending.length} open task${pending.length === 1 ? '' : 's'}.\n${taskSummary}\n\nYour tracked net balance is ${formatMoney(balance)}.${reminderSummary}\n\nWeather, email, live web research and synced calendar feeds are not connected, so I have excluded them rather than inventing updates.`
   );
-  setAssistantMode('responding', 'LOCAL BRIEFING PREPARED');
-  returnToIdle(1_400);
+  const briefing = $('briefing-output')?.textContent || '';
+  if (speakReplies) speak(briefing);
+  else {
+    setAssistantMode('responding', 'LOCAL BRIEFING PREPARED');
+    returnToIdle(1_400);
+  }
 });
 
 bind('voice-toggle', 'click', () => {
   speakReplies = !speakReplies;
+  storage.set('speakReplies', speakReplies);
   setText('voice-toggle', `Speak replies: ${speakReplies ? 'On' : 'Off'}`);
   const button = $('voice-toggle');
   if (button) button.setAttribute('aria-pressed', String(speakReplies));
 
   if (!speakReplies && 'speechSynthesis' in window) {
+    speechGeneration += 1;
     window.speechSynthesis.cancel();
+    if (!recognition && !chatPending) setAssistantMode('idle');
   }
 });
 
@@ -615,6 +719,8 @@ bind('mic-button', 'click', () => {
   }
 
   try {
+    speechGeneration += 1;
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     recognition = new SpeechRecognitionAPI();
     recognition.lang = 'en-GB';
     recognition.continuous = false;
@@ -628,7 +734,8 @@ bind('mic-button', 'click', () => {
       setAssistantMode('listening');
       const button = $('mic-button');
       if (button) button.setAttribute('aria-pressed', 'true');
-      respond('Iâm listening, Sir.');
+      lastReply = 'I’m listening, Sir.';
+      renderResponse(lastReply);
     };
 
     recognition.onresult = (event) => {
@@ -642,7 +749,8 @@ bind('mic-button', 'click', () => {
     recognition.onerror = (event) => {
       voiceInputPending = false;
       if (event.error !== 'aborted' && event.error !== 'no-speech') {
-        respond('Voice input was unavailable. Please check microphone permission and try again.');
+        lastReply = 'Voice input was unavailable. Please check microphone permission and try again.';
+        renderResponse(lastReply);
       }
     };
 
@@ -730,32 +838,30 @@ bind('reminder-list', 'click', (event) => {
 
 function checkDueReminders() {
   const now = Date.now();
-  let changed = false;
+  const due = state.reminders.filter((reminder) => !reminder.sent && Date.parse(reminder.at) <= now);
+  if (!due.length) return;
 
-  state.reminders.forEach((reminder) => {
-    if (reminder.sent || Date.parse(reminder.at) > now) return;
-    reminder.sent = true;
-    changed = true;
-    setAssistantMode('alert', `REMINDER Â· ${reminder.text}`);
+  due.forEach((reminder) => { reminder.sent = true; });
+  saveState('reminders');
+  renderReminders();
+  setAssistantMode('alert', `${due.length} REMINDER${due.length === 1 ? '' : 'S'} DUE`);
 
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try {
-        new Notification('J.A.R.V.I.S. reminder', { body: reminder.text });
-      } catch (error) {
-        console.warn('J.A.R.V.I.S. could not display a notification.', error);
-        respond(`Reminder, Sir: ${reminder.text}`);
-      }
-    } else {
-      respond(`Reminder, Sir: ${reminder.text}`);
+  let notified = false;
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      due.forEach((reminder) => new Notification('J.A.R.V.I.S. reminder', { body: reminder.text }));
+      notified = true;
+    } catch (error) {
+      console.warn('J.A.R.V.I.S. could not display a notification.', error);
     }
-  });
-
-  if (changed) {
-    saveState('reminders');
-    renderReminders();
+  }
+  if (!notified) {
+    const summary = due.length === 1
+      ? `Reminder, Sir: ${due[0].text}`
+      : `You have ${due.length} reminders, Sir: ${due.map((item) => item.text).join('; ')}.`;
+    respond(summary);
   }
 }
-
 function startReminderChecks() {
   checkDueReminders();
   if (reminderTimer !== null) window.clearInterval(reminderTimer);
@@ -779,8 +885,15 @@ window.addEventListener('pagehide', () => {
     voiceInputPending = false;
     recognition.stop();
   }
+  speechGeneration += 1;
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 });
+
+const voiceToggle = $('voice-toggle');
+if (voiceToggle) {
+  setText('voice-toggle', `Speak replies: ${speakReplies ? 'On' : 'Off'}`);
+  voiceToggle.setAttribute('aria-pressed', String(speakReplies));
+}
 
 updateClock();
 window.setInterval(updateClock, 10_000);
