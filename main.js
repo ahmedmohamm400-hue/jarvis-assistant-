@@ -1259,6 +1259,31 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+/* Responsive navigation drawer: desktop keeps the persistent rail; mobile gets a full menu. */
+const mobileMenuToggle = $('mobile-menu-toggle');
+const mobileNavBackdrop = $('mobile-nav-backdrop');
+const sidebar = $('sidebar');
+function setMobileNavigation(open) {
+  const shouldOpen = Boolean(open);
+  sidebar?.classList.toggle('is-open', shouldOpen);
+  document.body.classList.toggle('nav-open', shouldOpen);
+  if (mobileNavBackdrop) mobileNavBackdrop.hidden = !shouldOpen;
+  if (mobileMenuToggle) {
+    mobileMenuToggle.setAttribute('aria-expanded', String(shouldOpen));
+    mobileMenuToggle.setAttribute('aria-label', shouldOpen ? 'Close navigation' : 'Open navigation');
+  }
+}
+bind('mobile-menu-toggle', 'click', () => setMobileNavigation(!sidebar?.classList.contains('is-open')));
+bind('mobile-nav-backdrop', 'click', () => setMobileNavigation(false));
+document.querySelectorAll('.sidebar .nav-link').forEach((link) => link.addEventListener('click', () => setMobileNavigation(false)));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && sidebar?.classList.contains('is-open')) {
+    setMobileNavigation(false);
+    mobileMenuToggle?.focus({ preventScroll: true });
+  }
+});
+window.addEventListener('resize', () => { if (window.innerWidth > 980) setMobileNavigation(false); });
+
 /* Keep sidebar state aligned with the section currently in view. */
 if ('IntersectionObserver' in window) {
   const navLinks = [...document.querySelectorAll('.side-nav a[href^="#"]')];
