@@ -98,6 +98,9 @@ let lastReply = '';
 let chatPending = false;
 let conversationHistory = [];
 let speechGeneration = 0;
+let speechRequestController = null;
+let currentSpeechAudio = null;
+let currentSpeechUrl = '';
 let recognition = null;
 let voiceInputPending = false;
 let reminderTimer = null;
@@ -273,40 +276,86 @@ function speechText(message) {
     .slice(0, 3_500);
 }
 
-function speak(message) {
-  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-    setText('assistant-activity', 'SPEECH OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
-    return false;
-  }
+async function speak(message) {
   const spoken = speechText(message);
   if (!spoken) return false;
 
+  const generation = ++speechGeneration;
+  speechRequestController?.abort();
+  speechRequestController = new AbortController();
+  if (currentSpeechAudio) {
+    currentSpeechAudio.pause();
+    currentSpeechAudio.src = '';
+    currentSpeechAudio = null;
+  }
+  if (currentSpeechUrl) {
+    URL.revokeObjectURL(currentSpeechUrl);
+    currentSpeechUrl = '';
+  }
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
   try {
-    const generation = ++speechGeneration;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(spoken);
-    utterance.lang = 'en-GB';
-    utterance.rate = 0.96;
-    utterance.pitch = 0.96;
-    const voices = window.speechSynthesis.getVoices();
-    const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang))
-      || voices.find((voice) => /^en/i.test(voice.lang));
-    if (preferredVoice) utterance.voice = preferredVoice;
-    utterance.onstart = () => {
+    const response = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: spoken }),
+      signal: speechRequestController.signal
+    });
+    if (!response.ok) throw new Error(`Speech service returned ${response.status}.`);
+    const audioBlob = await response.blob();
+    if (generation !== speechGeneration) return false;
+    if (!audioBlob.size || !audioBlob.type.startsWith('audio/')) throw new Error('Speech service returned invalid audio.');
+
+    currentSpeechUrl = URL.createObjectURL(audioBlob);
+    currentSpeechAudio = new Audio(currentSpeechUrl);
+    currentSpeechAudio.onplay = () => {
       if (generation === speechGeneration) setAssistantMode('speaking');
     };
-    utterance.onend = () => {
+    currentSpeechAudio.onended = () => {
+      if (generation === speechGeneration) {
+        setAssistantMode('idle');
+        currentSpeechAudio = null;
+        URL.revokeObjectURL(currentSpeechUrl);
+        currentSpeechUrl = '';
+      }
+    };
+    currentSpeechAudio.onerror = () => {
       if (generation === speechGeneration) setAssistantMode('idle');
     };
-    utterance.onerror = () => {
-      if (generation === speechGeneration) setAssistantMode('idle');
-    };
-    window.speechSynthesis.speak(utterance);
+    await currentSpeechAudio.play();
     return true;
   } catch (error) {
-    console.warn('J.A.R.V.I.S. speech output failed.', error);
-    setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
-    return false;
+    if (generation !== speechGeneration || error?.name === 'AbortError') return false;
+    console.warn('J.A.R.V.I.S. premium speech unavailable; using browser speech.', error);
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      setText('assistant-activity', 'SPEECH OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
+      return false;
+    }
+    try {
+      const utterance = new SpeechSynthesisUtterance(spoken);
+      utterance.lang = 'en-GB';
+      utterance.rate = 0.94;
+      utterance.pitch = 0.92;
+      const voices = window.speechSynthesis.getVoices();
+      const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang))
+        || voices.find((voice) => /^en/i.test(voice.lang));
+      if (preferredVoice) utterance.voice = preferredVoice;
+      utterance.onstart = () => {
+        if (generation === speechGeneration) setAssistantMode('speaking');
+      };
+      utterance.onend = () => {
+        if (generation === speechGeneration) setAssistantMode('idle');
+      };
+      utterance.onerror = () => {
+        if (generation === speechGeneration) setAssistantMode('idle');
+      };
+      window.speechSynthesis.speak(utterance);
+      return true;
+    } catch (fallbackError) {
+      console.warn('J.A.R.V.I.S. browser speech fallback failed.', fallbackError);
+      setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
+      return false;
+    }
   }
 }
 
@@ -693,9 +742,14 @@ bind('voice-toggle', 'click', () => {
   const button = $('voice-toggle');
   if (button) button.setAttribute('aria-pressed', String(speakReplies));
 
-  if (!speakReplies && 'speechSynthesis' in window) {
+  if (!speakReplies) {
     speechGeneration += 1;
-    window.speechSynthesis.cancel();
+    speechRequestController?.abort();
+    if (currentSpeechAudio) currentSpeechAudio.pause();
+    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+    currentSpeechAudio = null;
+    currentSpeechUrl = '';
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (!recognition && !chatPending) setAssistantMode('idle');
   }
 });
