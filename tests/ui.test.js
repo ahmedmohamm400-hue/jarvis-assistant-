@@ -54,3 +54,24 @@ test("speech recognition aggregates the complete result list", () => {
   assert.match(js, /getSpeechTranscript\(event\.results\)/);
   assert.doesNotMatch(js, /event\.resultIndex \|\| 0/);
 });
+
+
+test("voice mode stays active and resumes listening after spoken replies", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /let voiceSessionActive = false/);
+  assert.match(js, /function scheduleVoiceRestart\(delay = 350\)/);
+  assert.match(js, /function startVoiceRecognition\(\)/);
+  assert.match(js, /void talk\(transcript\)\.finally\(\(\) => scheduleVoiceRestart\(450\)\)/);
+  assert.match(js, /if \(voiceSessionActive\) await respond\(finalReply, \{ sources: data\.sources \}\)/);
+  assert.match(js, /button\.disabled = chatPending && !voiceSessionActive/);
+  assert.match(html, /Tap the microphone once to start a continuous conversation/);
+});
+
+
+test("voice reply playback waits for completion and releases on cancellation", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /audio\.onended = \(\) => finish\(true\)/);
+  assert.match(js, /audio\.onpause = \(\) => \{/);
+  assert.match(js, /return await playback/);
+  assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
+});

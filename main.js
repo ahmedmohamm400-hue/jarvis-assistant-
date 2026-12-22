@@ -106,6 +106,8 @@ let currentSpeechElement = null;
 let currentSpeechUrl = '';
 let recognition = null;
 let voiceInputPending = false;
+let voiceSessionActive = false;
+let voiceRestartTimer = null;
 let reminderTimer = null;
 let assistantModeTimer = null;
 
@@ -278,15 +280,16 @@ function unlockSpeechAudio() {
 
 function respond(message, options = {}) {
   const text = String(message ?? '').trim();
-  if (!text) return;
+  if (!text) return Promise.resolve(false);
 
   lastReply = text;
   renderResponse(text, options.sources);
-  if (speakReplies && options.speak !== false) speak(text);
-  else if (!options.preserveMode) {
+  if (speakReplies && options.speak !== false) return speak(text);
+  if (!options.preserveMode) {
     setAssistantMode('responding');
     returnToIdle(1_100);
   }
+  return Promise.resolve(false);
 }
 
 function speechText(message) {
@@ -343,12 +346,16 @@ async function speak(message) {
         source.buffer = audioBuffer;
         source.connect(speechAudioContext.destination);
         currentSpeechSource = source;
-        source.onended = () => {
-          if (generation === speechGeneration) { currentSpeechSource = null; setAssistantMode('idle'); }
-        };
-        source.start(0);
-        setAssistantMode('speaking');
-        return true;
+        const playback = new Promise((resolve) => {
+          source.onended = () => {
+            const isCurrent = generation === speechGeneration;
+            if (isCurrent) { currentSpeechSource = null; setAssistantMode('idle'); }
+            resolve(isCurrent);
+          };
+          source.start(0);
+          setAssistantMode('speaking');
+        });
+        return await playback;
       }
       throw new Error('Web Audio is not supported.');
     } catch (error) {
@@ -363,17 +370,32 @@ async function speak(message) {
       currentSpeechElement = audio;
       audio.preload = 'auto';
       audio.onplay = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
-      audio.onended = () => {
-        if (generation === speechGeneration) {
-          currentSpeechElement = null;
-          if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-          currentSpeechUrl = '';
-          setAssistantMode('idle');
-        }
-      };
-      audio.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
+      const playback = new Promise((resolve) => {
+        let settled = false;
+        const finish = (played) => {
+          if (settled) return;
+          settled = true;
+          const isCurrent = generation === speechGeneration;
+          if (isCurrent) {
+            currentSpeechElement = null;
+            if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+            currentSpeechUrl = '';
+            if (!played) setAssistantMode('idle');
+          }
+          resolve(played && isCurrent);
+        };
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
+        audio.onpause = () => {
+          if (generation !== speechGeneration) finish(false);
+        };
+      });
       await audio.play();
-      return true;
+      if (await playback) { setAssistantMode('idle'); return true; }
+      if (generation !== speechGeneration) return false;
+      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+      currentSpeechUrl = '';
+      currentSpeechElement = null;
     } catch (error) {
       if (generation !== speechGeneration) return false;
       console.warn('J.A.R.V.I.S. media playback failed; trying system speech.', error);
@@ -395,10 +417,19 @@ async function speak(message) {
     const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
     if (preferredVoice) utterance.voice = preferredVoice;
     utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
-    utterance.onend = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
-    utterance.onerror = () => { if (generation === speechGeneration) setAssistantMode('idle'); };
-    window.speechSynthesis.speak(utterance);
-    return true;
+    return await new Promise((resolve) => {
+      utterance.onend = () => {
+        const isCurrent = generation === speechGeneration;
+        if (isCurrent) setAssistantMode('idle');
+        resolve(isCurrent);
+      };
+      utterance.onerror = () => {
+        const isCurrent = generation === speechGeneration;
+        if (isCurrent) setAssistantMode('idle');
+        resolve(false);
+      };
+      window.speechSynthesis.speak(utterance);
+    });
   } catch (error) {
     console.warn('J.A.R.V.I.S. browser speech fallback failed.', error);
     setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
@@ -420,7 +451,7 @@ function setChatBusy(busy) {
     send.setAttribute('aria-label', chatPending ? 'J.A.R.V.I.S. is responding' : 'Send message');
   }
   if (mic) {
-    mic.disabled = chatPending || Boolean(recognition);
+    mic.disabled = chatPending && !voiceSessionActive;
     mic.setAttribute('aria-busy', String(chatPending));
   }
 }
@@ -472,13 +503,17 @@ async function talk(message) {
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
     conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
     if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
-    respond(finalReply, { sources: data.sources });
+    if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
+    else respond(finalReply, { sources: data.sources });
   } catch (error) {
     if (error?.name === 'AbortError') {
-      respond('The request took too long and was stopped. Please try again.');
+      if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.');
+      else respond('The request took too long and was stopped. Please try again.');
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
-      respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
+      const failureReply = `I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`;
+      if (voiceSessionActive) await respond(failureReply);
+      else respond(failureReply);
       setAssistantMode('error');
       returnToIdle(3_500);
     }
@@ -718,65 +753,66 @@ bind('speak-last', 'click', () => {
   speak(lastReply);
 });
 
-bind('mic-button', 'click', () => {
-  void unlockSpeechAudio();
+function updateVoiceButton() {
+  const button = $('mic-button');
+  if (!button) return;
+  setText('mic-button', voiceSessionActive ? 'STOP' : 'MIC');
+  button.setAttribute('aria-pressed', String(voiceSessionActive));
+  button.setAttribute('aria-label', voiceSessionActive ? 'Stop voice conversation' : 'Start voice conversation');
+  button.title = voiceSessionActive ? 'Stop voice conversation' : 'Start voice conversation';
+  button.disabled = chatPending && !voiceSessionActive;
+}
+
+function scheduleVoiceRestart(delay = 350) {
+  if (!voiceSessionActive || chatPending || recognition) return;
+  if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
+  voiceRestartTimer = window.setTimeout(() => {
+    voiceRestartTimer = null;
+    startVoiceRecognition();
+  }, delay);
+}
+
+function stopVoiceSession() {
+  voiceSessionActive = false;
+  voiceInputPending = false;
+  if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
+  voiceRestartTimer = null;
+  const activeRecognition = recognition;
+  recognition = null;
+  if (activeRecognition) {
+    try { activeRecognition.stop(); } catch (error) { console.warn('Voice stop failed.', error); }
+  }
+  updateVoiceButton();
+  if (!chatPending) setAssistantMode('idle');
+}
+
+function startVoiceRecognition() {
+  if (!voiceSessionActive || recognition || chatPending) return;
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
-    respond('Voice recognition is not available in this browser. Please use Safari with microphone permission enabled, or type your command.');
-    return;
-  }
-
-  if (recognition) {
-    try { recognition.stop(); } catch (error) { console.warn('Voice stop failed.', error); }
+    stopVoiceSession();
+    respond('Voice recognition is not available in this browser. Use a browser with speech recognition support, or type your command.');
     return;
   }
 
   try {
-    // Stop any previous spoken reply before opening the microphone.
-    speechGeneration += 1;
-    speechRequestController?.abort();
-    speechRequestController = null;
-    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
-    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
-    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechSource = null;
-    currentSpeechUrl = '';
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-
     const activeRecognition = new SpeechRecognitionAPI();
     recognition = activeRecognition;
     activeRecognition.lang = 'en-GB';
+    // One utterance per recognizer is more reliable on iPhone Safari. The session
+    // itself stays active and starts a fresh recognizer after each assistant reply.
     activeRecognition.continuous = false;
     activeRecognition.interimResults = true;
     activeRecognition.maxAlternatives = 1;
     const messageInput = $('message');
     if (messageInput) messageInput.value = '';
     voiceInputPending = true;
-
-    const resetVoiceControls = () => {
-      if (recognition === activeRecognition) recognition = null;
-      voiceInputPending = false;
-      setText('mic-button', 'MIC');
-      const button = $('mic-button');
-      if (button) {
-        button.setAttribute('aria-pressed', 'false');
-        button.setAttribute('aria-label', 'Start voice input');
-        button.title = 'Voice input';
-      }
-    };
+    updateVoiceButton();
 
     activeRecognition.onstart = () => {
       if (recognition !== activeRecognition) return;
-      setText('mic-button', 'STOP');
+      updateVoiceButton();
       setAssistantMode('listening');
-      const button = $('mic-button');
-      if (button) {
-        button.setAttribute('aria-pressed', 'true');
-        button.setAttribute('aria-label', 'Stop voice input');
-        button.title = 'Stop listening';
-      }
-      lastReply = 'I’m listening, Sir.';
-      renderResponse(lastReply);
     };
 
     activeRecognition.onresult = (event) => {
@@ -788,28 +824,35 @@ bind('mic-button', 'click', () => {
     activeRecognition.onerror = (event) => {
       if (recognition !== activeRecognition) return;
       const error = event.error || 'unknown';
-      resetVoiceControls();
-      if (error === 'no-speech') {
-        lastReply = 'I didn’t catch that. Tap the microphone and try again, Sir.';
-        renderResponse(lastReply);
-        setAssistantMode('idle');
-      } else if (error === 'not-allowed' || error === 'service-not-allowed') {
-        respond('Microphone access is blocked. Allow microphone access for this website in iPhone Settings, then try again.');
+      if (error === 'not-allowed' || error === 'service-not-allowed') {
+        stopVoiceSession();
+        respond('Microphone access is blocked. Allow microphone access for this website in iPhone Settings, then start a new voice session.');
+      } else if (error === 'no-speech') {
+        setAssistantMode('listening', 'NO SPEECH DETECTED · LISTENING AGAIN');
       } else if (error !== 'aborted') {
-        respond('Voice input stopped unexpectedly. Tap the microphone to start a fresh session.');
+        setAssistantMode('responding', 'VOICE INPUT INTERRUPTED · RESTARTING');
       }
+      // For recoverable errors, onend below restarts the recognizer automatically.
     };
 
     activeRecognition.onend = () => {
       if (recognition !== activeRecognition) return;
-      const shouldSend = voiceInputPending;
+      recognition = null;
       const transcript = messageInput?.value?.trim() || '';
-      resetVoiceControls();
-      if (shouldSend && transcript) {
+      voiceInputPending = false;
+      updateVoiceButton();
+
+      if (!voiceSessionActive) {
+        if (!chatPending) setAssistantMode('idle');
+        return;
+      }
+
+      if (transcript) {
         if (messageInput) messageInput.value = '';
-        void talk(transcript);
+        setAssistantMode('thinking', 'PROCESSING YOUR VOICE REQUEST');
+        void talk(transcript).finally(() => scheduleVoiceRestart(450));
       } else {
-        setAssistantMode('idle');
+        scheduleVoiceRestart(300);
       }
     };
 
@@ -817,14 +860,44 @@ bind('mic-button', 'click', () => {
   } catch (error) {
     recognition = null;
     voiceInputPending = false;
-    setText('mic-button', 'MIC');
-    const button = $('mic-button');
-    if (button) {
-      button.setAttribute('aria-pressed', 'false');
-      button.setAttribute('aria-label', 'Start voice input');
-    }
     console.warn('J.A.R.V.I.S. could not start voice recognition.', error);
-    respond('I could not start the microphone. Check Safari microphone permission and tap the microphone again.');
+    stopVoiceSession();
+    respond('I could not start the microphone. Check Safari microphone permission and try again.');
+  }
+}
+
+bind('mic-button', 'click', () => {
+  void unlockSpeechAudio();
+  if (voiceSessionActive) {
+    stopVoiceSession();
+    return;
+  }
+
+  const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognitionAPI) {
+    respond('Voice recognition is not available in this browser. Please use a browser with speech recognition support, or type your command.');
+    return;
+  }
+
+  try {
+    // Prime the audio output and stop any previous reply before opening the mic.
+    speechGeneration += 1;
+    speechRequestController?.abort();
+    speechRequestController = null;
+    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
+    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
+    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+    currentSpeechSource = null;
+    currentSpeechUrl = '';
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+    voiceSessionActive = true;
+    updateVoiceButton();
+    startVoiceRecognition();
+  } catch (error) {
+    console.warn('J.A.R.V.I.S. could not open a voice session.', error);
+    stopVoiceSession();
+    respond('I could not start the microphone. Check Safari microphone permission and try again.');
   }
 });
 
@@ -927,9 +1000,14 @@ bind('message', 'blur', () => {
 
 window.addEventListener('pagehide', () => {
   if (reminderTimer !== null) window.clearInterval(reminderTimer);
+  voiceSessionActive = false;
+  voiceInputPending = false;
+  if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
+  voiceRestartTimer = null;
   if (recognition) {
-    voiceInputPending = false;
-    recognition.stop();
+    const activeRecognition = recognition;
+    recognition = null;
+    activeRecognition.stop();
   }
   speechGeneration += 1;
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
