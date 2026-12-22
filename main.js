@@ -1071,6 +1071,86 @@ if (voiceToggle) {
   voiceToggle.setAttribute('aria-pressed', String(speakReplies));
 }
 
+function getBalance() {
+  const cents = state.transactions.reduce((total, transaction) => {
+    const amount = Math.round(transaction.amount * 100);
+    return total + (transaction.type === 'income' ? amount : -amount);
+  }, 0);
+  return cents / 100;
+}
+
+function renderTasks() {
+  const list = $('task-list');
+  if (!list) return;
+
+  list.innerHTML = state.tasks.length
+    ? state.tasks.map((task) => `
+        <li class="${task.done ? 'done' : ''}">
+          <input class="task-check" type="checkbox" data-task="${escapeHTML(task.id)}" ${task.done ? 'checked' : ''} aria-label="Mark ${escapeHTML(task.text)} complete">
+          <span class="task-text">${escapeHTML(task.text)}</span>
+          <button class="ghost" type="button" data-delete-task="${escapeHTML(task.id)}" aria-label="Delete task">×</button>
+        </li>`).join('')
+    : '<li class="empty">No tasks yet.</li>';
+
+  setText('task-stat', state.tasks.filter((task) => !task.done).length);
+}
+
+function renderFinances() {
+  const balance = getBalance();
+  setText('balance-stat', formatMoney(balance));
+  setText('finance-total', formatMoney(balance));
+
+  const totalElement = $('finance-total');
+  if (totalElement) totalElement.style.color = balance < 0 ? '#e6bd70' : '#73dfb0';
+
+  const list = $('finance-list');
+  if (!list) return;
+
+  list.innerHTML = state.transactions.length
+    ? state.transactions.slice(-5).reverse().map((transaction) => `
+        <li>
+          <span>${escapeHTML(transaction.label)} · ${transaction.type === 'income' ? '+' : '−'}${formatMoney(transaction.amount)}</span>
+          <button class="ghost" type="button" data-delete-finance="${escapeHTML(transaction.id)}" aria-label="Delete transaction">×</button>
+        </li>`).join('')
+    : '<li class="empty">No transactions recorded.</li>';
+}
+
+function renderReminders() {
+  const list = $('reminder-list');
+  if (!list) return;
+
+  list.innerHTML = state.reminders.length
+    ? state.reminders.map((reminder) => `
+        <li>
+          <span>${escapeHTML(reminder.text)} · ${escapeHTML(reminderDateFormatter.format(new Date(reminder.at)))}</span>
+          <button class="ghost" type="button" data-delete-reminder="${escapeHTML(reminder.id)}" aria-label="Delete reminder">×</button>
+        </li>`).join('')
+    : '<li class="empty">No reminders set.</li>';
+}
+
+function render() {
+  renderMemories();
+  renderTasks();
+  renderFinances();
+  renderReminders();
+}
+
+function updateClock() {
+  const now = new Date();
+  const time = now.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
+  setText('clock', time);
+  setText('time-stat', time);
+  setText('date-stat', dateFormatter.format(now));
+  setText(
+    'greeting-time',
+    now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'
+  );
+}
+
 updateClock();
 window.setInterval(updateClock, 10_000);
 render();

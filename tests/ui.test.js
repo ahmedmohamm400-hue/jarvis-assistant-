@@ -75,3 +75,10 @@ test("voice reply playback waits for completion and releases on cancellation", (
   assert.match(js, /return await playback/);
   assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
 });
+
+test("startup functions are all defined", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  for (const name of ["updateClock", "render", "renderTasks", "renderFinances", "renderReminders", "getBalance"]) {
+    assert.match(js, new RegExp(`function ${name}\\(`), `Missing ${name}`);
+  }
+});
