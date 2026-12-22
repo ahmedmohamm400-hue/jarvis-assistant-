@@ -347,7 +347,7 @@ async function talk(message) {
   const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
 
   try {
-    const response = await fetch('/.netlify/functions/chat', {
+    const response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
