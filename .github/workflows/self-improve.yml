@@ -1,0 +1,87 @@
+name: J.A.R.V.I.S. Self-Improvement
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: The application improvement J.A.R.V.I.S. should implement
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-self-improve-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  improve:
+    name: Generate, verify and open a draft PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out production source
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install trusted dependencies
+        run: npm ci
+
+      - name: Generate a bounded application patch
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          JARVIS_IMPROVEMENT_REQUEST: ${{ inputs.request }}
+        run: node scripts/self-improve.mjs | tee /tmp/jarvis-proposal.json
+
+      - name: Enforce self-modification policy
+        run: |
+          git diff --check
+          node scripts/self-improve-policy-check.mjs
+
+      - name: Run tests and production build checks
+        run: npm run verify
+
+      - name: Create a feature branch and pull request
+        id: pull_request
+        env:
+          GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          summary=$(node -e "const p=require('/tmp/jarvis-proposal.json'); process.stdout.write(String(p.summary||'Application improvement').split(String.fromCharCode(10)).join(' ').split(String.fromCharCode(13)).join(' ').slice(0,120))")
+          branch="feat/jarvis-self-improve-${GITHUB_RUN_ID}"
+          git config user.name "J.A.R.V.I.S."
+          git config user.email "jarvis-bot@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -- index.html main.js commands.js voice-utils.js memory-utils.js style.css
+          git commit -m "J.A.R.V.I.S. self-improvement: $summary"
+          gh auth setup-git
+          git push origin "$branch"
+          body_file=$(mktemp)
+          cat > "$body_file" <<EOF
+          ## Autonomous improvement
+
+          **Summary:** $summary
+
+          **Review required:** read the full diff before merging. The automated filter is not a security boundary.
+          EOF
+          pr_url=$(gh pr create --draft --base main --head "$branch" --title "J.A.R.V.I.S. self-improvement: $summary" --body-file "$body_file")
+          echo "url=$pr_url" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Require GitHub CI to pass 
+        env:
+          GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN }}
+          PR_URL: ${{ steps.pull_request.outputs.url }}
+        run: gh pr checks "$PR_URL" --watch --fail-fast
+
+      - name: Stop for human review
+        run: echo "Draft PR opened. Nothing is merged or deployed automatically."

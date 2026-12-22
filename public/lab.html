@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>J.A.R.V.I.S. Self-improvement lab</title>
+  <style>body{font:16px system-ui;max-width:36rem;margin:auto;padding:1.5rem;background:#07111c;color:#e6f4ff}textarea,input,button{font:inherit;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.7rem}a{color:#6fd6ff}</style>
+</head>
+<body>
+  <a href="/">Back</a>
+  <h1>Self-improvement lab</h1>
+  <p>Creates a draft pull request. You review and merge it yourself.</p>
+  <form id="f">
+    <textarea id="request" rows="5" maxlength="2000" placeholder="Describe the improvement" required></textarea>
+    <input id="password" type="password" maxlength="512" autocomplete="current-password" placeholder="Master password" required>
+    <button id="send">Create draft</button>
+  </form>
+  <p id="status" role="status"></p>
+  <script src="/lab.js"></script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import { commandPrompts } from './commands.js';
 import { getSpeechTranscript } from './voice-utils.js';
+import { parseRememberCommand } from './memory-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -460,6 +461,32 @@ async function talk(message) {
   const prompt = asText(message, 4_000);
   if (!prompt || chatPending) return;
 
+  const memoryCommand = parseRememberCommand(prompt);
+  if (memoryCommand?.matched) {
+    if (!memoryCommand.content) {
+      respond('Certainly, Sir. What would you like me to remember?');
+      return;
+    }
+    const canonical = memoryCommand.content.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+    if (state.memories.some((item) => item.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+      respond('That is already in your memory vault, Sir.');
+      return;
+    }
+    if (state.memories.length >= MAX_MEMORIES) {
+      respond('Your memory vault is full. Remove an older entry before saving another, Sir.');
+      return;
+    }
+    const nextMemories = [...state.memories, memoryCommand.content];
+    if (!storage.set('memories', nextMemories)) {
+      respond('I could not save that memory in this browser. No save has been confirmed, Sir.');
+      return;
+    }
+    state.memories = cleanMemories(nextMemories);
+    renderMemories();
+    respond('Saved to your J.A.R.V.I.S. memory vault on this browser, Sir. It will remain available here on future visits. Cloud synchronisation is not enabled yet.');
+    return;
+  }
+
   setChatBusy(true);
   const researchRequested = isResearchRequest(prompt);
   setAssistantMode(
@@ -537,6 +564,30 @@ document.querySelectorAll('[data-prompt]').forEach((button) => {
   button.addEventListener('click', () => { void unlockSpeechAudio(); void talk(button.dataset.prompt ?? ''); });
 });
 
+function renderMemories() {
+  const list = $('memory-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.memories.length) {
+    list.append(createRecordRow('No saved memories yet. Say “Remember …” to save one.'));
+    return;
+  }
+  state.memories.forEach((memory, index) => {
+    const li = document.createElement('li');
+    li.className = 'note-record';
+    const content = document.createElement('span');
+    content.className = 'record-main';
+    content.textContent = memory;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.dataset.memory = String(index);
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove memory ${index + 1}`);
+    li.append(content, remove);
+    list.append(li);
+  });
+}
+
 bind('memory-form', 'submit', (event) => {
   event.preventDefault();
   const input = $('memory-input');
@@ -547,8 +598,9 @@ bind('memory-form', 'submit', (event) => {
     return;
   }
 
-  state.memories.push(value);
-  saveState('memories');
+  const previous = state.memories;
+  state.memories = [...previous, value];
+  if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
   if (input) input.value = '';
   renderMemories();
 });
@@ -1410,5 +1462,5 @@ bind('clear-data', 'click', () => {
   showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
 });
 
-renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
+renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

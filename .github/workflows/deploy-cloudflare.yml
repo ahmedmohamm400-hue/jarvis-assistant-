@@ -1,16 +1,13 @@
 name: Deploy JARVIS to Cloudflare Pages
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-pages-production
+  group: cloudflare-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +39,7 @@ jobs:
 
       - name: Deploy to Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
-        run: npx --yes wrangler@4 pages deploy dist --project-name jarvis-assistant --branch main
+        run: npx --yes wrangler@4 pages deploy dist --project-name jarvis-assistant --branch "$GITHUB_REF_NAME"
 
       - name: Report missing deployment credentials
         if: ${{ env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == '' }}
