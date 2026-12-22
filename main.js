@@ -372,6 +372,69 @@ async function speak(message) {
 }
 
 
+async function talk(message) {
+  const prompt = asText(message, 4_000);
+  if (!prompt || chatPending) return;
+
+  setChatBusy(true);
+  const researchRequested = isResearchRequest(prompt);
+  setAssistantMode(
+    researchRequested ? 'researching' : 'thinking',
+    researchRequested
+      ? 'SEARCHING THE WEB · PARALLEL SEARCH'
+      : 'ANALYSING YOUR REQUEST · PLEASE WAIT'
+  );
+  setText('response', researchRequested
+    ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
+    : 'One moment, Sir…');
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: prompt,
+        memories: state.memories.slice(-10),
+        history: conversationHistory.slice(-8)
+      }),
+      signal: controller.signal
+    });
+
+    let data = {};
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error('The chat service returned an unreadable response.');
+    }
+
+    if (!response.ok) {
+      const serverMessage = typeof data.reply === 'string' ? data.reply : '';
+      throw new Error(serverMessage || `The chat service returned error ${response.status}.`);
+    }
+
+    const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
+    const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
+    conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
+    if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
+    respond(finalReply, { sources: data.sources });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      respond('The request took too long and was stopped. Please try again.');
+    } else {
+      console.error('J.A.R.V.I.S. chat request failed.', error);
+      respond(`I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`);
+      setAssistantMode('error');
+      returnToIdle(3_500);
+    }
+  } finally {
+    window.clearTimeout(timeout);
+    setChatBusy(false);
+  }
+}
+
 bind('chat-form', 'submit', (event) => {
   event.preventDefault();
   void unlockSpeechAudio();

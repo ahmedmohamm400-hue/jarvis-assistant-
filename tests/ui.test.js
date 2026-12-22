@@ -31,3 +31,11 @@ test("speech output unlocks Web Audio on user interaction for iOS Safari", () =>
   assert.match(js, /decodeAudioData\(bytes\)/);
   assert.match(js, /void unlockSpeechAudio\(\)/);
 });
+
+
+test("chat form and voice recognition dispatch to an implemented chat handler", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /async function talk\(message\)/);
+  assert.match(js, /void talk\(transcript\)/);
+  assert.match(js, /void talk\(message\)/);
+});
