@@ -82,3 +82,17 @@ test("startup functions are all defined", () => {
     assert.match(js, new RegExp(`function ${name}\\(`), `Missing ${name}`);
   }
 });
+
+
+test('chat context, memory controls and voice feedback are exposed accessibly', () => {
+  assert.match(html, /id="clear-conversation"/);
+  assert.match(html, /id="memory-search"/);
+  assert.match(html, /id="voice-transcript"[^>]*aria-live="polite"/);
+  assert.match(html, /id="voice-language"/);
+});
+
+
+test('browser voice and speaking rate controls are available', () => {
+  assert.match(html, /id="browser-voice"/);
+  assert.match(html, /id="speech-rate"/);
+});
