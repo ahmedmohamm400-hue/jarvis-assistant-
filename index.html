@@ -82,9 +82,9 @@
             <label class="sr-only" for="message">Message J.A.R.V.I.S.</label>
             <input id="message" autocomplete="off" maxlength="4000" placeholder="Ask anything, give a command, or plan your next move…">
             <button type="submit" class="send-button">SEND <span>↗</span></button>
-            <button type="button" id="mic-button" class="mic-button" aria-label="Start voice input" title="Voice input">◖</button>
+            <button type="button" id="mic-button" class="mic-button" aria-label="Start voice input" title="Voice input">◖</button><button type="button" id="clear-conversation" class="button-quiet" aria-label="Clear saved conversation context">CLEAR CHAT</button>
           </form>
-          <div class="hero-footer"><span>ENTER TO SEND</span><span>VOICE INPUT AVAILABLE</span><span>AI RESPONSE · LIVE RESEARCH</span></div>
+          <p id="voice-transcript" class="voice-transcript" aria-live="polite" aria-atomic="true">VOICE TRANSCRIPT · NOT ACTIVE</p><div class="hero-footer"><span>ENTER TO SEND</span><span>VOICE INPUT AVAILABLE</span><span>AI RESPONSE · LIVE RESEARCH</span></div>
         </article>
         <aside class="system-panel panel">
           <div class="system-panel-head"><div><p class="eyebrow">SYSTEM OVERVIEW</p><h2>At a glance</h2></div><span class="status-badge"><i></i> OPERATIONAL</span></div>
@@ -150,7 +150,7 @@
           <article id="memory-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◈</span><div><h3>Memory vault</h3><p>Say “Remember …” to save useful facts on this browser.</p></div></div><span class="tag local">LOCAL</span></div>
             <form id="memory-form" class="form-row"><input id="memory-input" maxlength="300" placeholder="Remember that…" aria-label="Memory to save"><button class="button-primary" type="submit">Save</button></form>
-            <ul id="memory-list" class="record-list"></ul>
+            <label class="sr-only" for="memory-search">Search saved memories</label><input id="memory-search" type="search" maxlength="120" placeholder="Search saved memories…" aria-label="Search saved memories"><ul id="memory-list" class="record-list"></ul>
           </article>
           <article id="calendar-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon blue-bg">▦</span><div><h3>Calendar & reminders</h3><p>Export events and keep local reminders.</p></div></div><span class="tag device">DEVICE</span></div>
@@ -168,7 +168,7 @@
           </article>
           <article id="voice-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◖</span><div><h3>Voice assistant</h3><p>Speak commands and hear J.A.R.V.I.S. respond.</p></div></div><span class="tag device">BROWSER</span></div>
-            <div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button></div>
+            <label class="voice-language-label" for="voice-language">Voice language</label><select id="voice-language" aria-label="Voice input and browser speech language"><option value="en-GB">English (UK)</option><option value="de-DE">Deutsch</option><option value="ar-SA">العربية</option><option value="so-SO">Soomaali</option></select><div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button></div>
             <p class="subtle">Tap the microphone once to start a continuous conversation. J.A.R.V.I.S. will listen again after each spoken reply. Tap STOP to end the session. Browser and device permissions apply.</p>
           </article>
         </div>

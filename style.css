@@ -168,3 +168,12 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 #assistant-orb .orb-canvas{position:absolute;inset:-8%;width:116%;height:116%;pointer-events:none;z-index:2}
 #assistant-orb.has-canvas::before{display:none}
 #assistant-orb.has-canvas .orb-ring,#assistant-orb.has-canvas .orb-sweep,#assistant-orb.has-canvas .orb-core,#assistant-orb.has-canvas .orb-wave{visibility:hidden}
+
+
+/* Search, memory editing and voice feedback controls. */
+.record-actions{display:inline-flex;gap:6px;flex:none}.record-actions button{font:8px 'DM Mono',monospace;letter-spacing:.3px;padding:5px 8px;border:1px solid var(--line-strong);border-radius:6px;background:transparent;color:var(--cyan)}
+#memory-search,#voice-language{width:100%;min-width:0;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:8px;background:var(--panel-2);color:var(--text);font:11px Manrope}
+.voice-transcript{min-height:16px;margin:9px 0 0;color:var(--muted);font:8px 'DM Mono',monospace;letter-spacing:.6px;overflow-wrap:anywhere}
+.voice-language-label{display:block;margin:12px 0 4px;color:var(--muted);font:8px 'DM Mono',monospace;letter-spacing:1px;text-transform:uppercase}
+#clear-conversation{white-space:nowrap;padding-inline:9px;font-size:8px}
+@media(max-width:620px){#clear-conversation{padding-inline:7px;font-size:7px}.record-actions{gap:3px}.record-actions button{padding:5px 6px}}

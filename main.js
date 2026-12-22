@@ -1,5 +1,6 @@
 import { commandPrompts } from './commands.js';
 import { getSpeechTranscript } from './voice-utils.js';
+import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
 import { parseRememberCommand } from './memory-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
@@ -98,7 +99,9 @@ const state = {
 let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
 let chatPending = false;
-let conversationHistory = [];
+let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
+const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
+let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
 let speechGeneration = 0;
 let speechRequestController = null;
 let speechAudioContext = null;
@@ -413,9 +416,10 @@ async function speak(message) {
   }
   try {
     const utterance = new SpeechSynthesisUtterance(spoken);
-    utterance.lang = 'en-GB'; utterance.rate = 0.94; utterance.pitch = 0.92;
+    utterance.lang = voiceLanguage; utterance.rate = 0.94; utterance.pitch = 0.92;
     const voices = window.speechSynthesis.getVoices();
-    const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
+    const languagePrefix = voiceLanguage.split('-')[0].toLowerCase();
+    const preferredVoice = voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase()) || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
     if (preferredVoice) utterance.voice = preferredVoice;
     utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
     return await new Promise((resolve) => {
@@ -528,8 +532,8 @@ async function talk(message) {
 
     const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
-    conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
-    if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
+    conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
+    storage.set('conversationHistory', conversationHistory);
     if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
@@ -568,51 +572,46 @@ function renderMemories() {
   const list = $('memory-list');
   if (!list) return;
   list.replaceChildren();
-  if (!state.memories.length) {
-    list.append(createRecordRow('No saved memories yet. Say “Remember …” to save one.'));
+  const query = asText($('memory-search')?.value, 120).toLocaleLowerCase();
+  const visible = state.memories.map((memory, index) => ({ memory, index })).filter(({ memory }) => memory.toLocaleLowerCase().includes(query));
+  if (!visible.length) {
+    list.append(createRecordRow(state.memories.length ? 'No memories match that search.' : 'No saved memories yet. Say “Remember …” to save one.'));
     return;
   }
-  state.memories.forEach((memory, index) => {
-    const li = document.createElement('li');
-    li.className = 'note-record';
-    const content = document.createElement('span');
-    content.className = 'record-main';
-    content.textContent = memory;
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.dataset.memory = String(index);
-    remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', `Remove memory ${index + 1}`);
-    li.append(content, remove);
-    list.append(li);
+  visible.forEach(({ memory, index }) => {
+    const li = document.createElement('li'); li.className = 'note-record';
+    const content = document.createElement('span'); content.className = 'record-main'; content.textContent = memory;
+    const actions = document.createElement('span'); actions.className = 'record-actions';
+    const edit = document.createElement('button'); edit.type = 'button'; edit.dataset.editMemory = String(index); edit.textContent = 'Edit'; edit.setAttribute('aria-label', `Edit memory ${index + 1}`);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.dataset.memory = String(index); remove.textContent = 'Remove'; remove.setAttribute('aria-label', `Remove memory ${index + 1}`);
+    actions.append(edit, remove); li.append(content, actions); list.append(li);
   });
 }
 
+bind('memory-search', 'input', renderMemories);
 bind('memory-form', 'submit', (event) => {
   event.preventDefault();
-  const input = $('memory-input');
-  const value = asText(input?.value, 300);
+  const input = $('memory-input'); const value = asText(input?.value, 300);
   if (!value) return;
-  if (state.memories.length >= MAX_MEMORIES) {
-    respond(`Your memory list is full. Remove an older entry before adding another, Sir.`);
-    return;
-  }
-
-  const previous = state.memories;
-  state.memories = [...previous, value];
+  if (state.memories.length >= MAX_MEMORIES) { respond('Your memory list is full. Remove an older entry before adding another, Sir.'); return; }
+  const previous = state.memories; state.memories = [...previous, value];
   if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
-  if (input) input.value = '';
-  renderMemories();
+  if (input) input.value = ''; renderMemories();
 });
-
 bind('memory-list', 'click', (event) => {
-  const button = event.target.closest?.('button[data-memory]');
+  const editButton = event.target.closest?.('button[data-edit-memory]');
+  const removeButton = event.target.closest?.('button[data-memory]');
+  const button = editButton || removeButton;
   if (!button) return;
-  const index = Number(button.dataset.memory);
+  const index = Number(editButton ? editButton.dataset.editMemory : removeButton.dataset.memory);
   if (!Number.isInteger(index) || index < 0 || index >= state.memories.length) return;
-
-  state.memories.splice(index, 1);
-  saveState('memories');
+  const previous = [...state.memories];
+  if (editButton) {
+    const revised = asText(window.prompt('Edit saved memory', state.memories[index]), 300);
+    if (!revised || revised === state.memories[index]) return;
+    state.memories[index] = revised;
+  } else state.memories.splice(index, 1);
+  if (!saveState('memories')) state.memories = previous;
   renderMemories();
 });
 
@@ -777,6 +776,24 @@ bind('briefing-button', 'click', () => {
   }
 });
 
+const voiceLanguageSelect = $('voice-language');
+if (voiceLanguageSelect) {
+  voiceLanguageSelect.value = voiceLanguage;
+  voiceLanguageSelect.addEventListener('change', () => {
+    const nextLanguage = voiceLanguageSelect.value;
+    if (!['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(nextLanguage)) return;
+    voiceLanguage = nextLanguage; storage.set('voiceLanguage', voiceLanguage);
+    setText('assistant-activity', `VOICE LANGUAGE · ${voiceLanguage}`);
+  });
+}
+
+bind('clear-conversation', 'click', () => {
+  if (!window.confirm('Clear saved conversation context on this device?')) return;
+  conversationHistory = [];
+  if (storage.set('conversationHistory', [])) respond('Conversation context cleared from this device.', { speak: false });
+  else respond('I could not clear the saved conversation context. Please check browser storage.', { speak: false });
+});
+
 bind('voice-toggle', 'click', () => {
   speakReplies = !speakReplies;
   storage.set('speakReplies', speakReplies);
@@ -850,7 +867,7 @@ function startVoiceRecognition() {
   try {
     const activeRecognition = new SpeechRecognitionAPI();
     recognition = activeRecognition;
-    activeRecognition.lang = 'en-GB';
+    activeRecognition.lang = voiceLanguage;
     // One utterance per recognizer is more reliable on iPhone Safari. The session
     // itself stays active and starts a fresh recognizer after each assistant reply.
     activeRecognition.continuous = false;
@@ -858,6 +875,7 @@ function startVoiceRecognition() {
     activeRecognition.maxAlternatives = 1;
     const messageInput = $('message');
     if (messageInput) messageInput.value = '';
+    setText('voice-transcript', 'LISTENING · SPEAK WHEN READY');
     voiceInputPending = true;
     updateVoiceButton();
 
@@ -871,6 +889,7 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       const transcript = getSpeechTranscript(event.results);
       if (transcript && messageInput) messageInput.value = transcript;
+      setText('voice-transcript', transcript ? `LIVE TRANSCRIPT · ${transcript}` : 'LISTENING · SPEAK WHEN READY');
     };
 
     activeRecognition.onerror = (event) => {
@@ -891,6 +910,7 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       recognition = null;
       const transcript = messageInput?.value?.trim() || '';
+      if (transcript) setText('voice-transcript', `HEARD · ${transcript}`);
       voiceInputPending = false;
       updateVoiceButton();
 
