@@ -4,6 +4,7 @@ const MAX_MEMORY_ITEMS = 10;
 const MAX_HISTORY_ITEMS = 8;
 const SEARCH_TIMEOUT_MS = 12_000;
 const CHAT_TIMEOUT_MS = 28_000;
+const LEGACY_CHAT_ENDPOINT = "https://84796013.jarvis-assistant-e9l.pages.dev/api/chat";
 
 const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   status,
@@ -112,6 +113,52 @@ function cleanHistory(value) {
   });
 }
 
+async function relayToConfiguredChat({ message, memories, history }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  try {
+    const legacyOrigin = new URL(LEGACY_CHAT_ENDPOINT).origin;
+    const response = await fetch(LEGACY_CHAT_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Origin": legacyOrigin
+      },
+      body: JSON.stringify({ message, memories, history }),
+      signal: controller.signal
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const fallbackError = typeof payload.reply === "string"
+        ? payload.reply.slice(0, 1_000)
+        : "The configured chat service is temporarily unavailable.";
+      return json({ reply: fallbackError }, response.status);
+    }
+    if (typeof payload.reply !== "string" || !payload.reply.trim()) {
+      return json({ reply: "The configured chat service returned an empty response." }, 502);
+    }
+    const sources = Array.isArray(payload.sources) ? payload.sources.slice(0, 6).flatMap((item) => {
+      try {
+        const parsed = new URL(String(item?.url || ""));
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password) return [];
+        return [{ title: String(item.title || "Untitled source").slice(0, 180), url: parsed.href }];
+      } catch { return []; }
+    }) : [];
+    return json({
+      reply: payload.reply.trim().slice(0, 12_000),
+      researched: payload.researched === true,
+      sources
+    });
+  } catch (error) {
+    const message = error?.name === "AbortError"
+      ? "The configured chat service took too long to respond. Please try again."
+      : "The configured chat service is temporarily unreachable. Please try again.";
+    return json({ reply: message }, error?.name === "AbortError" ? 504 : 502);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function onRequestPost({ request, env = {} }) {
   try {
     const origin = request.headers.get("Origin");
@@ -147,13 +194,13 @@ export async function onRequestPost({ request, env = {} }) {
 
     const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
     if (!message) return json({ reply: "Please enter a message." }, 400);
-    if (!env.GROQ_API_KEY) return json({ reply: "The AI service is not configured. Please try again later." }, 503);
 
     const memories = Array.isArray(body.memories)
       ? body.memories.filter((item) => typeof item === "string").slice(-MAX_MEMORY_ITEMS)
           .map((item) => item.trim().slice(0, 250)).filter(Boolean)
       : [];
     const history = cleanHistory(body.history);
+    if (!env.GROQ_API_KEY) return relayToConfiguredChat({ message, memories, history });
     const researching = isResearchRequest(message);
     const sources = researching ? await searchWeb(message, env) : [];
     const researchContext = sources.map((source, index) =>

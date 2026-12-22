@@ -44,11 +44,27 @@ test("rejects non-JSON and oversized requests", async () => {
   assert.equal(large.status, 413);
 });
 
-test("rejects empty messages and reports missing credentials cleanly", async () => {
+test("rejects empty messages and relays to the configured chat deployment when the local key is absent", async () => {
   const empty = await onRequestPost({ request: makeRequest({ message: "  " }), env });
   assert.equal(empty.status, 400);
-  const unconfigured = await onRequestPost({ request: makeRequest({ message: "Hello" }), env: {} });
-  assert.equal(unconfigured.status, 503);
+  let relayed;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, "https://84796013.jarvis-assistant-e9l.pages.dev/api/chat");
+    relayed = { headers: options.headers, body: JSON.parse(options.body) };
+    return new Response(JSON.stringify({ reply: "Chat restored, Sir.", researched: false, sources: [] }), {
+      status: 200, headers: { "Content-Type": "application/json" }
+    });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", memories: ["Concise answers"], history: [{ role: "assistant", content: "Previous reply" }] }),
+    env: {}
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.reply, "Chat restored, Sir.");
+  assert.equal(relayed.headers.Origin, "https://84796013.jarvis-assistant-e9l.pages.dev");
+  assert.deepEqual(relayed.body.memories, ["Concise answers"]);
+  assert.deepEqual(relayed.body.history, [{ role: "assistant", content: "Previous reply" }]);
 });
 
 test("sends bounded conversation context and returns the assistant reply", async () => {
