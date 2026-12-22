@@ -26,12 +26,12 @@ test('rejects attempts to edit protected files', () => {
 });
 
 test('rejects dynamic execution and external network destinations', () => {
-  assert.throws(() => validateAddedLines('+eval(userInput)'), /dynamic code evaluation/);
-  assert.throws(() => validateAddedLines('+const data = await fetch("https://example.com")'), /external network destination/);
+  assert.throws(() => validateAddedLines('+eval(userInput)'), /dynamic code execution/);
+  assert.throws(() => validateAddedLines('+const data = await fetch("https://example.com")'), /protected chat/);
 });
 
-test('allows same-origin API calls', () => {
-  assert.equal(validateAddedLines('+const data = await fetch("/api/example")').addedLines, 1);
+test('rejects new same-origin network calls as protected data flow', () => {
+  assert.throws(() => validateAddedLines('+const data = await fetch("/api/example")'), /protected chat/);
 });
 
 test('rejects patch headers that redirect a permitted diff to a protected file', () => {
@@ -46,5 +46,5 @@ test('rejects patch headers that redirect a permitted diff to a protected file',
 });
 
 test('rejects dynamic fetch targets', () => {
-  assert.throws(() => validateAddedLines('+fetch(endpoint)'), /same-origin/);
+  assert.throws(() => validateAddedLines('+fetch(endpoint)'), /protected chat/);
 });
