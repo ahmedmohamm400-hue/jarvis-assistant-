@@ -10,7 +10,8 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 @media(max-width:760px){.sidebar{padding:9px 12px 7px}.brand{display:none}.side-nav{padding:0 0 4px}.side-nav+.sidebar-label{display:none}.nav-link{font-size:8px}.main-area{padding:0 14px 22px}.topbar{height:53px}.breadcrumb{display:none}.mobile-brand{display:flex;align-items:center;gap:8px;font-size:10px;letter-spacing:1px}.mobile-brand .brand-mark{width:29px;height:29px;font-size:16px;border-radius:9px}.topbar-right{gap:9px}.command-shortcut{padding:6px 8px}.command-shortcut kbd,.command-shortcut{font-size:0}.command-shortcut>span{font-size:13px}.system-pill{font-size:7px}.clock{font-size:9px;padding-left:8px}.welcome-row{padding:23px 0 15px;align-items:flex-start}.welcome-row h1{font-size:26px}.welcome-subtitle{font-size:9px}.date-chip{font-size:7px;padding:8px}.hero-grid{grid-template-columns:1fr}.command-panel{padding:17px 16px 13px}.assistant-row{min-height:120px}.orb-wrap{width:112px;height:112px;margin:0 2px}.orb-core{width:63px;height:63px;font-size:25px}.orb-caption{font-size:6px}.hero-footer{font-size:6px;gap:10px}.system-panel{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;padding:13px}.system-panel-head,.system-note{grid-column:1/-1}.system-metric{padding:8px 0}.metric-orb{width:24px;height:24px}.system-metric b{font-size:10px}.quick-start-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.quick-tile{padding:10px 9px;gap:8px}.tile-icon{width:28px;height:28px}.quick-tile b{font-size:8px}.quick-tile small{font-size:7px}.section-title h2{font-size:16px}.section-hint{font-size:7px}.workspace-grid{grid-template-columns:1fr}.module.span-2{grid-column:auto}.module{padding:15px}.command-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.library-section{padding:15px}.library-controls{flex-wrap:wrap}.library-search{flex-basis:100%}.library-controls select{max-width:none;flex:1}.results-count{margin-left:auto}.integration-grid{grid-template-columns:1fr}.data-tools{align-items:flex-start;flex-direction:column;padding:15px}.data-actions{width:100%}.data-actions button{flex:1}.footer{font-size:6px}.form-grid{grid-template-columns:1fr 1fr}.form-grid select{grid-column:1}.form-grid button{grid-column:2;grid-row:2}.assistant-copy{max-width:calc(100% - 115px)}}
 @media(max-width:420px){.nav-link{padding:0 7px;gap:6px}.nav-link:nth-child(n+7){display:none}.system-pill{display:none}.welcome-row h1{font-size:23px}.date-chip{max-width:125px;line-height:1.4}.assistant-row{min-height:110px}.orb-wrap{width:95px;height:95px}.orb-core{width:55px;height:55px}.chat-form{display:grid;grid-template-columns:minmax(0,1fr) 42px}.chat-form input{grid-column:1/-1}.send-button{grid-column:1}.mic-button{grid-column:2;grid-row:2}.focus-ring{width:132px;height:132px}.command-card{min-height:78px;padding:9px}.integration-card{padding:10px}.integration-card .tag{font-size:6px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
-\n/* New local-first tool components. */
+
+/* New local-first tool components. */
 .record-main{min-width:0;flex:1;display:grid;gap:4px}.record-main>b{font-size:9px;color:var(--text);font-weight:700;overflow-wrap:anywhere}.record-main>small{font-size:8px;color:var(--muted);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.record-actions{display:flex;align-items:center;gap:2px;flex:none}.record-actions button.completed{color:var(--green)}.note-record,.goal-record,.habit-record,.journal-record{align-items:center}.note-record .record-main{max-width:76%}.progress-track{height:4px;border-radius:20px;overflow:hidden;background:rgba(169,149,255,.13);margin-top:3px}.progress-track span{height:100%;display:block;border-radius:inherit;background:linear-gradient(90deg,#8f7cf4,#c1a8ff);transition:width .3s ease}.habit-record .record-main>small{display:block}.focus-ring{transition:background .22s ease}.command-card:active,.quick-tile:active{transform:scale(.99)}.module textarea{font-family:Manrope}.library-search input{border-radius:0}.integration-card .tag{font-size:6px}
 
 
@@ -77,4 +78,49 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 }
 @media(max-width:420px){.command-panel .orb-wrap{width:148px;height:148px}.mobile-menu-toggle{width:32px;height:32px}}
 @media(prefers-reduced-motion:reduce){#assistant-orb::before{animation:none!important}.mobile-menu-toggle span{transition:none!important}}
-\n/* iPhone command-only screen: no page scrolling; every other module lives in the drawer. */\n@media (max-width: 760px) {\n  html, body { width:100%; height:100%; min-height:0; overflow:hidden; overscroll-behavior:none; }\n  body { position:fixed; inset:0; height:100dvh; min-height:0; }\n  .app-shell { display:block; width:100%; height:100dvh; min-height:0; overflow:hidden; }\n  .main-area { display:flex; flex-direction:column; width:100%; height:100dvh; min-height:0; max-height:100dvh; padding:0 12px max(8px, env(safe-area-inset-bottom)); overflow:hidden; }\n  .topbar { flex:0 0 52px; height:52px; min-height:52px; }\n  .topbar-right { gap:8px; }\n  .system-pill { display:none; }\n  .clock { font-size:10px; }\n  .welcome-row { flex:0 0 auto; min-height:86px; padding:14px 2px 12px; align-items:center; }\n  .welcome-row .eyebrow { margin-bottom:5px; font-size:7px; letter-spacing:1.55px; }\n  .welcome-row h1 { font-size:clamp(20px,5.6vw,25px); line-height:1.15; }\n  .welcome-subtitle { margin-top:5px; font-size:9px; }\n  .date-chip { max-width:116px; padding:7px; font-size:7px; line-height:1.4; }\n  .hero-grid { display:block; flex:1 1 auto; min-height:0; height:auto; overflow:hidden; }\n  .system-panel, .quick-start-section, .content-section, .library-section, .integration-section, .data-tools, .footer { display:none !important; }\n  .command-panel { display:flex; flex-direction:column; justify-content:space-between; width:100%; height:100%; min-height:0; max-height:100%; padding:13px 12px 10px; overflow:hidden; }\n  .command-panel::before { inset:6px; }\n  .panel-kicker { flex:0 0 auto; font-size:7px; letter-spacing:1.3px; }\n  .command-panel .assistant-row { flex:1 1 auto; min-height:0; padding:3px 0 7px; gap:5px; justify-content:center; overflow:hidden; }\n  .command-panel .orb-wrap { width:clamp(145px,22dvh,205px); height:clamp(145px,22dvh,205px); max-width:64vw; max-height:64vw; margin:0 auto 2px; }\n  .command-panel .assistant-copy { flex:0 1 auto; width:100%; min-height:0; }\n  .command-panel .response-shell { min-height:58px; max-height:82px; overflow:auto; padding:10px 12px; }\n  .command-panel .response { font-size:10px; line-height:1.55; }\n  .command-panel .assistant-activity { min-height:10px; margin:5px 0 0; font-size:6px; }\n  .command-panel .chat-form { flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:7px; margin-top:6px; }\n  .command-panel .chat-form input { grid-column:1 / -1; width:100%; min-height:43px; height:43px; font-size:11px; }\n  .command-panel .chat-form .send-button { grid-column:1; min-height:40px; height:40px; }\n  .command-panel .chat-form .mic-button { grid-column:2; grid-row:2; min-height:40px; height:40px; }\n  .command-panel .hero-footer { display:none; }\n  .sidebar { max-height:100dvh; overflow-y:auto; overscroll-behavior:contain; }\n  body.nav-open .main-area { pointer-events:none; }\n}\n@media (max-width: 420px) {\n  .main-area { padding-left:9px; padding-right:9px; }\n  .welcome-row { min-height:80px; }\n  .command-panel { padding-left:9px; padding-right:9px; }\n  .command-panel .orb-wrap { width:clamp(138px,20dvh,178px); height:clamp(138px,20dvh,178px); }\n}\n@media (max-height: 700px) and (max-width: 760px) {\n  .welcome-row { min-height:72px; padding-top:8px; padding-bottom:7px; }\n  .command-panel .orb-wrap { width:clamp(125px,18dvh,155px); height:clamp(125px,18dvh,155px); }\n  .command-panel .response-shell { min-height:48px; max-height:60px; }\n}\n
+
+/* iPhone command-only screen: no page scrolling; every other module lives in the drawer. */
+@media (max-width: 760px) {
+  html, body { width:100%; height:100%; min-height:0; overflow:hidden; overscroll-behavior:none; }
+  body { position:fixed; inset:0; height:100dvh; min-height:0; }
+  .app-shell { display:block; width:100%; height:100dvh; min-height:0; overflow:hidden; }
+  .main-area { display:flex; flex-direction:column; width:100%; height:100dvh; min-height:0; max-height:100dvh; padding:0 12px max(8px, env(safe-area-inset-bottom)); overflow:hidden; }
+  .topbar { flex:0 0 52px; height:52px; min-height:52px; }
+  .topbar-right { gap:8px; }
+  .system-pill { display:none; }
+  .clock { font-size:10px; }
+  .welcome-row { flex:0 0 auto; min-height:86px; padding:14px 2px 12px; align-items:center; }
+  .welcome-row .eyebrow { margin-bottom:5px; font-size:7px; letter-spacing:1.55px; }
+  .welcome-row h1 { font-size:clamp(20px,5.6vw,25px); line-height:1.15; }
+  .welcome-subtitle { margin-top:5px; font-size:9px; }
+  .date-chip { max-width:116px; padding:7px; font-size:7px; line-height:1.4; }
+  .hero-grid { display:block; flex:1 1 auto; min-height:0; height:auto; overflow:hidden; }
+  .system-panel, .quick-start-section, .content-section, .library-section, .integration-section, .data-tools, .footer { display:none !important; }
+  .command-panel { display:flex; flex-direction:column; justify-content:space-between; width:100%; height:100%; min-height:0; max-height:100%; padding:13px 12px 10px; overflow:hidden; }
+  .command-panel::before { inset:6px; }
+  .panel-kicker { flex:0 0 auto; font-size:7px; letter-spacing:1.3px; }
+  .command-panel .assistant-row { flex:1 1 auto; min-height:0; padding:3px 0 7px; gap:5px; justify-content:center; overflow:hidden; }
+  .command-panel .orb-wrap { width:clamp(145px,22dvh,205px); height:clamp(145px,22dvh,205px); max-width:64vw; max-height:64vw; margin:0 auto 2px; }
+  .command-panel .assistant-copy { flex:0 1 auto; width:100%; min-height:0; }
+  .command-panel .response-shell { min-height:58px; max-height:82px; overflow:auto; padding:10px 12px; }
+  .command-panel .response { font-size:10px; line-height:1.55; }
+  .command-panel .assistant-activity { min-height:10px; margin:5px 0 0; font-size:6px; }
+  .command-panel .chat-form { flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:7px; margin-top:6px; }
+  .command-panel .chat-form input { grid-column:1 / -1; width:100%; min-height:43px; height:43px; font-size:11px; }
+  .command-panel .chat-form .send-button { grid-column:1; min-height:40px; height:40px; }
+  .command-panel .chat-form .mic-button { grid-column:2; grid-row:2; min-height:40px; height:40px; }
+  .command-panel .hero-footer { display:none; }
+  .sidebar { max-height:100dvh; overflow-y:auto; overscroll-behavior:contain; }
+  body.nav-open .main-area { pointer-events:none; }
+}
+@media (max-width: 420px) {
+  .main-area { padding-left:9px; padding-right:9px; }
+  .welcome-row { min-height:80px; }
+  .command-panel { padding-left:9px; padding-right:9px; }
+  .command-panel .orb-wrap { width:clamp(138px,20dvh,178px); height:clamp(138px,20dvh,178px); }
+}
+@media (max-height: 700px) and (max-width: 760px) {
+  .welcome-row { min-height:72px; padding-top:8px; padding-bottom:7px; }
+  .command-panel .orb-wrap { width:clamp(125px,18dvh,155px); height:clamp(125px,18dvh,155px); }
+  .command-panel .response-shell { min-height:48px; max-height:60px; }
+}
