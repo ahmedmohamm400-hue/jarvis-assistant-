@@ -1,3 +1,4 @@
+import { isRateLimited } from "../../lib/rate-limit.js";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 3_500;
 const SPEECH_TIMEOUT_MS = 22_000;
@@ -25,6 +26,8 @@ export async function onRequestPost({ request, env = {} }) {
         return json({ error: "Invalid request origin." }, 403);
       }
     }
+
+    if (await isRateLimited({ request, env }, "tts")) return json({ error: "Too many requests. Please wait a minute." }, 429);
 
     if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
       return json({ error: "Please send the request as JSON." }, 415);

@@ -2,7 +2,7 @@
 
 ## Supported deployment
 
-The actively maintained deployment is Cloudflare Pages. The `main` branch is deployed by the repository's Cloudflare Pages workflow after its verification job succeeds.
+The actively maintained deployment is Cloudflare Pages. Deployment is manual: run the Cloudflare Pages workflow on `main` for Production, or on any other branch for a Preview.
 
 ## Reporting a vulnerability
 

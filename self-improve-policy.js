@@ -67,6 +67,9 @@ export function validateAddedLines(diff) {
     if (line.includes('https://') || line.includes('http://') || line.includes("'//") || line.includes('"//') || line.includes('url(//') || line.includes('@import')) {
       throw new Error('The proposed change contains a new external network destination.');
     }
+    if (/(window|globalThis|self|document)\s*\[|location\s*[.=\[]|<(form|iframe|meta|object|embed|base)\b|lab\.(html|js)/i.test(line)) {
+      throw new Error('The proposed change contains an indirect access or navigation mechanism.');
+    }
     if (line.includes('process.env')) throw new Error('The proposed change contains server environment access in client code.');
     if (compact.includes('window.open(') || compact.includes('location.href') || compact.includes('document.location') || compact.includes('createElement("iframe")') || compact.includes("createElement('iframe')") || compact.includes('createElement("img")') || compact.includes("createElement('img')") || compact.includes('createElement("video")') || compact.includes("createElement('video')") || compact.includes('createElement("audio")') || compact.includes("createElement('audio')") || compact.includes('newImage(') || compact.includes('newAudio(') || compact.includes('srcset=')) {
       throw new Error('The proposed change contains an unapproved external-navigation or remote-resource mechanism.');

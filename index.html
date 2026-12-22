@@ -32,7 +32,7 @@
       <div class="sidebar-label">PERSONAL SYSTEM</div>
       <nav class="side-nav">
         <a class="nav-link" href="#memory-module"><span class="nav-symbol">◈</span>Memory</a>
-        <a class="nav-link" href="#self-improve-module"><span class="nav-symbol">⌘</span>Self-improvement</a>
+        <a class="nav-link" href="/lab.html"><span class="nav-symbol">⌘</span>Self-improvement</a>
         <a class="nav-link" href="#calendar-module"><span class="nav-symbol">▦</span>Calendar & reminders</a>
         <a class="nav-link" href="#voice-module"><span class="nav-symbol">◖</span>Voice controls</a>
         <a class="nav-link" href="#integrations-module"><span class="nav-symbol">⌁</span>Integrations</a>
@@ -151,16 +151,6 @@
             <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◈</span><div><h3>Memory vault</h3><p>Say “Remember …” to save useful facts on this browser.</p></div></div><span class="tag local">LOCAL</span></div>
             <form id="memory-form" class="form-row"><input id="memory-input" maxlength="300" placeholder="Remember that…" aria-label="Memory to save"><button class="button-primary" type="submit">Save</button></form>
             <ul id="memory-list" class="record-list"></ul>
-          </article>
-          <article id="self-improve-module" class="module panel">
-            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">⌘</span><div><h3>Self-improvement lab</h3><p>J.A.R.V.I.S. can propose, test and release application-code improvements.</p></div></div><span class="tag local">GUARDED AUTONOMY</span></div>
-            <p class="subtle">Full autonomy runs through automated tests, a Cloudflare preview, production health checks and rollback. Authentication and server-side credentials must be configured first.</p>
-            <form id="self-improve-form" class="stack-form">
-              <textarea id="self-improve-request" rows="4" maxlength="2000" placeholder="Describe the improvement you want J.A.R.V.I.S. to make…" aria-label="Code improvement request" required></textarea>
-              <input id="self-improve-password" type="password" maxlength="512" autocomplete="current-password" placeholder="J.A.R.V.I.S. master password" aria-label="Master password" required>
-              <button id="self-improve-submit" class="button-primary" type="submit">Build and verify improvement</button>
-            </form>
-            <p id="self-improve-status" class="subtle" role="status" aria-live="polite">Credentials are never stored in this browser. The master password is sent only to this site's protected endpoint.</p>
           </article>
           <article id="calendar-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon blue-bg">▦</span><div><h3>Calendar & reminders</h3><p>Export events and keep local reminders.</p></div></div><span class="tag device">DEVICE</span></div>
