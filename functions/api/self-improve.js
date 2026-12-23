@@ -27,7 +27,15 @@ async function recordAttempt(db, ipHash, succeeded) {
 export async function onRequestPost({ request, env = {} }) {
   try {
     const origin = request.headers.get('Origin');
-    if (!origin || new URL(origin).origin !== new URL(request.url).origin) return json({ error: 'Same-origin requests only.' }, 403);
+    if (origin) {
+      try {
+        if (new URL(origin).origin !== new URL(request.url).origin) return json({ error: 'Same-origin requests only.' }, 403);
+      } catch {
+        return json({ error: 'Same-origin requests only.' }, 403);
+      }
+    } else {
+      return json({ error: 'Same-origin requests only.' }, 403);
+    }
     if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) return json({ error: 'JSON is required.' }, 415);
     if (!env.JARVIS_DB || !env.JARVIS_LOGIN_PASSWORD || !env.JARVIS_DISPATCH_TOKEN) {
       return json({ error: 'Autonomous development is not configured. Required server-side credentials or the memory database are missing.' }, 503);

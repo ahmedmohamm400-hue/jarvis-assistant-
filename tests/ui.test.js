@@ -75,3 +75,29 @@ test("voice reply playback waits for completion and releases on cancellation", (
   assert.match(js, /return await playback/);
   assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
 });
+
+test("core dashboard renders task, finance, reminder and clock state", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function updateClock\(\)/);
+  assert.match(js, /function getBalance\(\)/);
+  assert.match(js, /function renderTasks\(\)/);
+  assert.match(js, /function renderFinances\(\)/);
+  assert.match(js, /function renderReminders\(\)/);
+  assert.match(js, /function render\(\)/);
+});
+
+test("memory vault exposes searchable, categorized and pinnable local memories", () => {
+  for (const id of ["memory-category", "memory-search", "memory-count"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `Missing ${id}`);
+  }
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /selectRelevantMemories\(state\.memories, prompt, 10\)/);
+  assert.match(js, /button\.dataset\.memoryAction === 'pin'/);
+  assert.match(js, /button\.dataset\.memoryAction === 'edit'/);
+});
+
+test("orb animation respects reduced-motion preferences", () => {
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  assert.match(css, /@keyframes coreBreath/);
+  assert.match(css, /prefers-reduced-motion:reduce[\s\S]*orb-core/);
+});

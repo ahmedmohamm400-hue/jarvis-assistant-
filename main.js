@@ -1,6 +1,6 @@
 import { commandPrompts } from './commands.js';
 import { getSpeechTranscript } from './voice-utils.js';
-import { parseRememberCommand } from './memory-utils.js';
+import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -45,7 +45,17 @@ const asText = (value, maxLength) =>
   typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 
 const cleanMemories = (value) => Array.isArray(value)
-  ? value.map((item) => asText(item, 300)).filter(Boolean).slice(-MAX_MEMORIES)
+  ? value.map((item) => {
+      const text = asText(typeof item === 'string' ? item : item?.text, 300);
+      if (!text) return null;
+      return {
+        id: asText(item?.id, 100) || createId(),
+        text,
+        category: MEMORY_CATEGORIES.includes(item?.category) ? item.category : inferMemoryCategory(text),
+        pinned: item?.pinned === true,
+        createdAt: Number.isFinite(item?.createdAt) ? item.createdAt : Date.now()
+      };
+    }).filter(Boolean).slice(-MAX_MEMORIES)
   : [];
 
 const cleanTasks = (value) => Array.isArray(value)
@@ -171,6 +181,117 @@ const reminderDateFormatter = new Intl.DateTimeFormat('en-GB', {
 function formatMoney(value) {
   const amount = Number(value);
   return currency.format(Number.isFinite(amount) ? amount : 0);
+}
+
+function getBalance() {
+  return state.transactions.reduce((balance, transaction) => {
+    const amount = Number(transaction.amount);
+    if (!Number.isFinite(amount)) return balance;
+    return balance + (transaction.type === 'income' ? amount : -amount);
+  }, 0);
+}
+
+function updateClock() {
+  const now = new Date();
+  setText('clock', now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+  setText('time-stat', now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+  setText('date-stat', dateFormatter.format(now));
+  setText('greeting-time', now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening');
+}
+
+function renderTasks() {
+  const list = $('task-list');
+  if (!list) return;
+  list.replaceChildren();
+  setText('task-stat', String(state.tasks.filter((task) => !task.done).length));
+  if (!state.tasks.length) {
+    list.append(createRecordRow('No tasks yet. Add the next clear action.'));
+    return;
+  }
+  state.tasks.slice().reverse().forEach((task) => {
+    const li = document.createElement('li');
+    li.className = 'task-record';
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = task.done;
+    checkbox.dataset.task = task.id;
+    const text = document.createElement('span');
+    text.textContent = task.text;
+    text.className = task.done ? 'completed' : '';
+    label.append(checkbox, text);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.dataset.deleteTask = task.id;
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove task ${task.text}`);
+    li.append(label, remove);
+    list.append(li);
+  });
+}
+
+function renderFinances() {
+  const list = $('finance-list');
+  if (list) {
+    list.replaceChildren();
+    if (!state.transactions.length) {
+      list.append(createRecordRow('No transactions yet.'));
+    } else {
+      state.transactions.slice().reverse().slice(0, 20).forEach((transaction) => {
+        const li = document.createElement('li');
+        li.className = 'finance-record';
+        const amount = document.createElement('b');
+        amount.textContent = `${transaction.type === 'income' ? '+' : '-'}${formatMoney(transaction.amount)}`;
+        const label = document.createElement('span');
+        label.textContent = transaction.label;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.dataset.deleteFinance = transaction.id;
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', `Remove transaction ${transaction.label}`);
+        li.append(label, amount, remove);
+        list.append(li);
+      });
+    }
+  }
+  const balance = getBalance();
+  setText('balance-stat', formatMoney(balance));
+  setText('finance-total', formatMoney(balance));
+}
+
+function renderReminders() {
+  const list = $('reminder-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.reminders.length) {
+    list.append(createRecordRow('No reminders set.'));
+    return;
+  }
+  state.reminders.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).forEach((reminder) => {
+    const li = document.createElement('li');
+    li.className = 'reminder-record';
+    const main = document.createElement('span');
+    main.className = 'record-main';
+    main.textContent = reminder.text;
+    const meta = document.createElement('small');
+    meta.textContent = `${reminder.sent ? 'Delivered · ' : ''}${reminderDateFormatter.format(new Date(reminder.at))}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.dataset.deleteReminder = reminder.id;
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove reminder ${reminder.text}`);
+    li.append(main, meta, remove);
+    list.append(li);
+  });
+}
+
+function render() {
+  updateClock();
+  setText('memory-stat', String(state.memories.length));
+  renderTasks();
+  renderFinances();
+  renderReminders();
+  renderMemories();
 }
 
 function escapeHTML(value) {
@@ -468,7 +589,7 @@ async function talk(message) {
       return;
     }
     const canonical = memoryCommand.content.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-    if (state.memories.some((item) => item.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+    if (state.memories.some((item) => item.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
       respond('That is already in your memory vault, Sir.');
       return;
     }
@@ -476,12 +597,19 @@ async function talk(message) {
       respond('Your memory vault is full. Remove an older entry before saving another, Sir.');
       return;
     }
-    const nextMemories = [...state.memories, memoryCommand.content];
+    const nextMemories = [...state.memories, {
+      id: createId(),
+      text: memoryCommand.content,
+      category: inferMemoryCategory(memoryCommand.content),
+      pinned: false,
+      createdAt: Date.now()
+    }];
     if (!storage.set('memories', nextMemories)) {
       respond('I could not save that memory in this browser. No save has been confirmed, Sir.');
       return;
     }
     state.memories = cleanMemories(nextMemories);
+    setText('memory-stat', String(state.memories.length));
     renderMemories();
     respond('Saved to your J.A.R.V.I.S. memory vault on this browser, Sir. It will remain available here on future visits. Cloud synchronisation is not enabled yet.');
     return;
@@ -508,7 +636,7 @@ async function talk(message) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: prompt,
-        memories: state.memories.slice(-10),
+        memories: selectRelevantMemories(state.memories, prompt, 10),
         history: conversationHistory.slice(-8)
       }),
       signal: controller.signal
@@ -568,22 +696,51 @@ function renderMemories() {
   const list = $('memory-list');
   if (!list) return;
   list.replaceChildren();
+  const query = asText($('memory-search')?.value, 100).toLocaleLowerCase();
+  const memories = state.memories
+    .filter((memory) => !query || `${memory.text} ${memory.category}`.toLocaleLowerCase().includes(query))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt);
+  setText('memory-count', `${state.memories.length} / ${MAX_MEMORIES} saved`);
   if (!state.memories.length) {
     list.append(createRecordRow('No saved memories yet. Say “Remember …” to save one.'));
     return;
   }
-  state.memories.forEach((memory, index) => {
+  if (!memories.length) {
+    list.append(createRecordRow('No memories match your search.'));
+    return;
+  }
+  memories.forEach((memory) => {
     const li = document.createElement('li');
     li.className = 'note-record';
-    const content = document.createElement('span');
+    const content = document.createElement('div');
     content.className = 'record-main';
-    content.textContent = memory;
+    const text = document.createElement('span');
+    text.textContent = memory.text;
+    const category = document.createElement('small');
+    category.className = 'record-meta';
+    category.textContent = `${memory.category}${memory.pinned ? ' · pinned for recall' : ''}`;
+    content.append(text, category);
+    const actions = document.createElement('div');
+    actions.className = 'record-actions';
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.dataset.memoryAction = 'pin';
+    pin.dataset.memoryId = memory.id;
+    pin.textContent = memory.pinned ? 'Unpin' : 'Pin';
+    pin.setAttribute('aria-label', `${memory.pinned ? 'Unpin' : 'Pin'} memory`);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.dataset.memoryAction = 'edit';
+    edit.dataset.memoryId = memory.id;
+    edit.textContent = 'Edit';
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.dataset.memory = String(index);
+    remove.dataset.memoryAction = 'remove';
+    remove.dataset.memoryId = memory.id;
     remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', `Remove memory ${index + 1}`);
-    li.append(content, remove);
+    remove.setAttribute('aria-label', `Remove memory: ${memory.text}`);
+    actions.append(pin, edit, remove);
+    li.append(content, actions);
     list.append(li);
   });
 }
@@ -598,21 +755,58 @@ bind('memory-form', 'submit', (event) => {
     return;
   }
 
+  const canonical = value.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  if (state.memories.some((memory) => memory.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+    respond('That is already in your memory vault, Sir.');
+    return;
+  }
   const previous = state.memories;
-  state.memories = [...previous, value];
+  state.memories = [...previous, {
+    id: createId(),
+    text: value,
+    category: MEMORY_CATEGORIES.includes($('memory-category')?.value)
+      ? $('memory-category').value
+      : inferMemoryCategory(value),
+    pinned: false,
+    createdAt: Date.now()
+  }];
   if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
   if (input) input.value = '';
+  setText('memory-stat', String(state.memories.length));
   renderMemories();
 });
 
-bind('memory-list', 'click', (event) => {
-  const button = event.target.closest?.('button[data-memory]');
-  if (!button) return;
-  const index = Number(button.dataset.memory);
-  if (!Number.isInteger(index) || index < 0 || index >= state.memories.length) return;
+bind('memory-search', 'input', renderMemories);
 
-  state.memories.splice(index, 1);
-  saveState('memories');
+bind('memory-list', 'click', (event) => {
+  const button = event.target.closest?.('button[data-memory-action]');
+  if (!button) return;
+  const memory = state.memories.find((item) => item.id === button.dataset.memoryId);
+  if (!memory) return;
+  const previous = state.memories;
+  if (button.dataset.memoryAction === 'pin') {
+    state.memories = state.memories.map((item) => item.id === memory.id ? { ...item, pinned: !item.pinned } : item);
+  } else if (button.dataset.memoryAction === 'edit') {
+    const updated = window.prompt('Edit this saved memory:', memory.text);
+    if (updated === null) return;
+    const text = asText(updated, 300);
+    if (!text) {
+      respond('A memory cannot be empty, Sir.');
+      return;
+    }
+    const canonical = text.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+    if (state.memories.some((item) => item.id !== memory.id && item.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+      respond('That memory is already saved, Sir.');
+      return;
+    }
+    state.memories = state.memories.map((item) => item.id === memory.id
+      ? { ...item, text, category: inferMemoryCategory(text), createdAt: Date.now() }
+      : item);
+  } else if (button.dataset.memoryAction === 'remove') {
+    state.memories = state.memories.filter((item) => item.id !== memory.id);
+  } else return;
+  if (!saveState('memories')) state.memories = previous;
+  setText('memory-stat', String(state.memories.length));
   renderMemories();
 });
 

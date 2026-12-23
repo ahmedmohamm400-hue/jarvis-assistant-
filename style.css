@@ -53,6 +53,41 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 @keyframes speakHalo{from{transform:scale(.94);opacity:.55}to{transform:scale(1.1);opacity:1}}
 @keyframes responseHalo{0%{transform:scale(.8);opacity:0}40%{opacity:1}100%{transform:scale(1.2);opacity:0}}
 
+/* Layered energy movement gives the assistant core a dimensional, responsive presence. */
+#assistant-orb .orb-plasma{animation:plasmaDrift 5.5s ease-in-out infinite alternate,coreGlow 3.2s ease-in-out infinite}
+#assistant-orb .orb-ring.ring-one{animation:orbitTilt 24s linear infinite}
+#assistant-orb .orb-ring.ring-two{animation:orbitTilt 18s linear infinite reverse}
+#assistant-orb .orb-core{animation:coreBreath 3.4s ease-in-out infinite}
+#assistant-orb .orb-sweep{animation:orbSweep 4.8s ease-in-out infinite}
+#assistant-orb[data-mode=idle] .orb-core{animation-duration:3.4s}
+#assistant-orb[data-mode=listening] .orb-core{animation-duration:1.1s}
+#assistant-orb[data-mode=thinking] .orb-ring{animation-duration:7s}
+#assistant-orb[data-mode=speaking] .orb-core{animation-duration:.72s}
+#assistant-orb[data-mode=alert]::before,#assistant-orb[data-mode=error]::before{border-color:rgba(241,138,149,.8);box-shadow:0 0 40px rgba(241,138,149,.38);animation:speakHalo .8s ease-in-out infinite alternate}
+#assistant-orb[data-mode=alert] .orb-plasma,#assistant-orb[data-mode=error] .orb-plasma{border-color:rgba(241,138,149,.8);filter:drop-shadow(0 0 14px rgba(241,138,149,.5))}
+@keyframes orbitTilt{from{transform:rotateX(66deg) rotateZ(0)}to{transform:rotateX(66deg) rotateZ(360deg)}}
+@keyframes coreBreath{0%,100%{transform:scale(.94);filter:brightness(.88)}50%{transform:scale(1.06);filter:brightness(1.35)}}
+@keyframes coreGlow{0%,100%{filter:drop-shadow(0 0 5px rgba(97,217,246,.28))}50%{filter:drop-shadow(0 0 18px rgba(97,217,246,.62))}}
+@keyframes orbSweep{0%,100%{transform:rotate(0);opacity:.35}50%{transform:rotate(180deg);opacity:.9}}
+.memory-tools{display:flex;align-items:center;gap:10px;margin-top:10px}
+.memory-tools input{min-width:0;flex:1}
+.memory-tools small{flex:none;color:var(--muted);font:10px "DM Mono",monospace}
+#memory-form{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+#memory-form select{max-width:130px}
+#memory-list .record-main{display:flex;flex-direction:column;gap:5px}
+#memory-list .record-meta{text-transform:capitalize}
+#memory-list .record-actions{display:flex;flex-wrap:wrap;gap:5px}
+#memory-list .record-actions button{padding:6px 8px;font-size:10px}
+@media(prefers-reduced-motion:reduce){
+  #assistant-orb .orb-plasma,#assistant-orb .orb-plasma::before,#assistant-orb .orb-core,#assistant-orb .orb-ring,#assistant-orb .orb-sweep,#assistant-orb::before{animation:none!important}
+  #assistant-orb .orb-core{transform:none}
+}
+@media(max-width:560px){
+  #memory-form{grid-template-columns:minmax(0,1fr) auto}
+  #memory-form input{grid-column:1/-1}
+  #memory-form select{max-width:none}
+}
+
 @media(max-width:980px){
   .sidebar{position:fixed;inset:0 auto 0 0;z-index:120;width:min(84vw,320px);height:100dvh;min-height:100vh;padding:20px 16px calc(22px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:stretch;gap:10px;overflow-y:auto;overscroll-behavior:contain;background:rgba(7,15,26,.98);border-right:1px solid var(--line-strong);border-bottom:0;box-shadow:24px 0 70px rgba(0,0,0,.42);transform:translateX(-105%);visibility:hidden;transition:transform .28s cubic-bezier(.2,.8,.2,1),visibility .28s}
   .sidebar.is-open{transform:translateX(0);visibility:visible}
