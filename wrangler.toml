@@ -2,17 +2,10 @@
 # Stay on the free plan. Do not add a payment method.
 #
 # Workers AI is the last chat fallback after Groq and Gemini.
-# Binding name must be AI. Enable it on the free plan in either:
-#   1. this file, or
-#   2. Pages project → Settings → Bindings → Add → Workers AI → variable name AI
+# Binding name must be AI.
 #
-# Keep the existing D1 binding JARVIS_DB. If this file becomes the Pages
-# source of truth, add the existing D1 database_id before the next deploy
-# so the rate-limit database is not dropped:
-# [[d1_databases]]
-# binding = "JARVIS_DB"
-# database_name = "<existing D1 database name>"
-# database_id = "<existing D1 database id>"
+# D1 binding JARVIS_DB must stay present. If this file is the Pages source of
+# truth, omitting it can drop the rate-limit database and make chat fail closed.
 
 name = "jarvis-assistant"
 pages_build_output_dir = "./dist"
@@ -20,3 +13,8 @@ compatibility_date = "2026-12-23"
 
 [ai]
 binding = "AI"
+
+[[d1_databases]]
+binding = "JARVIS_DB"
+database_name = "jarvis-memory"
+database_id = "8faa9fae-7c6c-4f5e-8755-6a3f76ff9fc8"

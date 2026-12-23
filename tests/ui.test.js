@@ -102,6 +102,8 @@ test("voice interruption monitoring starts after browser speech begins", () => {
 test("voice conversations use browser speech synthesis and fail gracefully when it is unavailable", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /pickPreferredEnglishVoice\(voices, 'en-GB'\)/);
+  assert.match(js, /utterance\.rate = JARVIS_SPEECH_RATE/);
+  assert.match(js, /utterance\.pitch = JARVIS_SPEECH_PITCH/);
   assert.match(js, /Spoken replies are unavailable in this browser\./);
   assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
   assert.doesNotMatch(js, /\/api\/tts|ElevenLabs/);

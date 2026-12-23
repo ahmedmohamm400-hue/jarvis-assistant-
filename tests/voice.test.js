@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getSpeechTranscript, isStopSpeechCommand, pickPreferredEnglishVoice } from "../voice-utils.js";
+import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice } from "../voice-utils.js";
 
 test("combines all speech result segments into one command", () => {
   const results = [
@@ -36,6 +36,59 @@ test("prefers a clear English browser voice when one is available", () => {
   assert.equal(pickPreferredEnglishVoice([{ name: "US English", lang: "en-US" }], "en-GB").lang, "en-US");
   assert.equal(pickPreferredEnglishVoice([{ name: "Deutsch", lang: "de-DE" }], "en-GB"), null);
   assert.equal(pickPreferredEnglishVoice([], "en-GB"), null);
+});
+
+test("prefers a calm British male voice and higher-quality variants of those names", () => {
+  const voices = [
+    { name: "Google UK English Female", lang: "en-GB" },
+    { name: "Daniel", lang: "en-GB" },
+    { name: "Microsoft Ryan Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+    { name: "Arthur", lang: "en-GB" },
+    { name: "Samantha", lang: "en-US" }
+  ];
+  assert.equal(
+    pickPreferredEnglishVoice(voices, "en-GB").name,
+    "Microsoft Ryan Online (Natural) - English (United Kingdom)"
+  );
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Daniel", lang: "en-GB" },
+      { name: "Daniel (Enhanced)", lang: "en-GB" }
+    ], "en-GB").name,
+    "Daniel (Enhanced)"
+  );
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Google UK English Female", lang: "en-GB" },
+      { name: "George", lang: "en-GB" }
+    ], "en-GB").name,
+    "George"
+  );
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Oliver", lang: "en-US" },
+      { name: "Google UK English Male", lang: "en-GB" }
+    ], "en-GB").name,
+    "Google UK English Male"
+  );
+});
+
+test("falls back to another British or English voice when preferred names are absent", () => {
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Google UK English Female", lang: "en-GB" },
+      { name: "Google UK English Male", lang: "en-GB" }
+    ], "en-GB").name,
+    "Google UK English Male"
+  );
+  assert.equal(pickPreferredEnglishVoice([{ name: "US English", lang: "en-US" }], "en-GB").lang, "en-US");
+});
+
+test("uses a composed speech rate and pitch rather than the browser defaults", () => {
+  assert.equal(JARVIS_SPEECH_RATE, 0.94);
+  assert.equal(JARVIS_SPEECH_PITCH, 0.92);
+  assert.ok(JARVIS_SPEECH_RATE < 1);
+  assert.ok(JARVIS_SPEECH_PITCH < 1);
 });
 
 test("recognizes direct speech interruption commands without matching ordinary conversation", () => {
