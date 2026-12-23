@@ -9,18 +9,92 @@ export function getSpeechTranscript(results) {
   return segments.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-/** Prefer a clear English voice, especially British English, when the browser offers one. */
+/** Calm, composed delivery: slightly slower and lower than the browser defaults. */
+export const JARVIS_SPEECH_RATE = 0.94;
+export const JARVIS_SPEECH_PITCH = 0.92;
+
+const PREFERRED_BRITISH_MALE_VOICES = ['daniel', 'arthur', 'oliver', 'george', 'ryan'];
+
+function voiceName(voice) {
+  return String(voice?.name || '').toLowerCase();
+}
+
+function voiceLang(voice) {
+  return String(voice?.lang || '').toLowerCase().replace(/_/g, '-');
+}
+
+function isEnglishVoice(voice) {
+  const lang = voiceLang(voice);
+  return lang === 'en' || lang.startsWith('en-');
+}
+
+function isBritishVoice(voice, preferredLang = 'en-GB') {
+  const lang = voiceLang(voice);
+  const preferred = String(preferredLang || 'en-GB').toLowerCase();
+  return lang === preferred || lang === 'en-gb' || lang.startsWith('en-gb-');
+}
+
+function preferredNameRank(voice) {
+  const name = voiceName(voice);
+  return PREFERRED_BRITISH_MALE_VOICES.findIndex((candidate) =>
+    new RegExp(`(?:^|[^a-z])${candidate}(?:[^a-z]|$)`).test(name)
+  );
+}
+
+function qualityScore(voice) {
+  const name = voiceName(voice);
+  let score = 0;
+  if (/\bneural\b/.test(name)) score += 8;
+  if (/\bnatural\b/.test(name)) score += 7;
+  if (/\bpremium\b/.test(name)) score += 6;
+  if (/\benhanced\b/.test(name)) score += 5;
+  if (/\bonline\b/.test(name)) score += 4;
+  if (/\bstudio\b/.test(name)) score += 3;
+  if (voice?.localService === false) score += 2;
+  return score;
+}
+
+function maleHintScore(voice) {
+  const name = voiceName(voice);
+  if (/\bfemale\b|\bwoman\b/.test(name)) return -6;
+  if (/\bmale\b|\bman\b/.test(name)) return 3;
+  return 0;
+}
+
+function scoreVoice(voice, preferredLang) {
+  const nameRank = preferredNameRank(voice);
+  const british = isBritishVoice(voice, preferredLang);
+  const english = isEnglishVoice(voice);
+  if (!english && nameRank < 0) return -1;
+
+  let score = 0;
+  if (nameRank >= 0 && british) score += 1_000 - nameRank * 10;
+  else if (british) score += 500;
+  else if (nameRank >= 0 && english) score += 300 - nameRank * 10;
+  else if (english) score += 200;
+  else return -1;
+
+  score += qualityScore(voice) * 10;
+  score += maleHintScore(voice);
+  if (voiceLang(voice) === String(preferredLang || 'en-GB').toLowerCase()) score += 5;
+  return score;
+}
+
+/** Prefer a calm British male voice, especially neural or enhanced variants of Daniel, Arthur, Oliver, George, or Ryan. */
 export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
   const list = Array.isArray(voices) ? voices.filter((voice) => voice && typeof voice === 'object') : [];
   if (!list.length) return null;
-  const preferred = String(preferredLang || 'en-GB');
-  const exact = list.find((voice) => voice.lang === preferred);
-  if (exact) return exact;
-  const preferredPrefix = preferred.slice(0, 2).toLowerCase();
-  const sameLanguage = list.find((voice) => String(voice.lang || '').toLowerCase().startsWith(`${preferredPrefix}-`)
-    || String(voice.lang || '').toLowerCase() === preferredPrefix);
-  if (sameLanguage) return sameLanguage;
-  return list.find((voice) => String(voice.lang || '').toLowerCase().startsWith('en')) || null;
+
+  let best = null;
+  let bestScore = -1;
+  for (const voice of list) {
+    const score = scoreVoice(voice, preferredLang);
+    if (score > bestScore) {
+      best = voice;
+      bestScore = score;
+    }
+  }
+  return bestScore >= 0 ? best : null;
 }
 
 export function isStopSpeechCommand(transcript) {

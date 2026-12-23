@@ -1,5 +1,5 @@
 import { commandPrompts } from './commands.js';
-import { getSpeechTranscript, isStopSpeechCommand, pickPreferredEnglishVoice } from './voice-utils.js';
+import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
 
@@ -563,8 +563,8 @@ async function playSpeech(spoken) {
     const voice = pickPreferredEnglishVoice(voices, 'en-GB');
     if (voice) utterance.voice = voice;
     utterance.lang = voice?.lang || 'en-GB';
-    utterance.rate = 1;
-    utterance.pitch = 1;
+    utterance.rate = JARVIS_SPEECH_RATE;
+    utterance.pitch = JARVIS_SPEECH_PITCH;
 
     const playback = new Promise((resolve) => {
       let settled = false;
