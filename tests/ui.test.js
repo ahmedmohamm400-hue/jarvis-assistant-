@@ -99,6 +99,12 @@ test("voice interruption monitoring starts after audio playback begins", () => {
   assert.match(js, /source\.start\(0\);\s+setAssistantMode\('speaking'\);\s+scheduleSpeechInterruptionListener\(\)/);
 });
 
+test("voice conversations prefer native MP3 playback and report ElevenLabs fallback", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /if \(audioBlob && generation === speechGeneration && voiceSessionActive\) \{\s+if \(await playSpeechMedia\(audioBlob, generation\)\) return true/);
+  assert.match(js, /ElevenLabs voice is unavailable\. Using browser speech instead\./);
+});
+
 test("mobile navigation opens one selected panel instead of a long scrolling dashboard", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");

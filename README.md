@@ -36,6 +36,8 @@ Set these as Cloudflare Pages production secrets, not frontend variables:
 - `PARALLEL_API_KEY` — live web research.
 - `ELEVENLABS_API_KEY` — optional premium speech; browser speech remains the fallback.
 
+Set `ELEVENLABS_VOICE_ID` as an optional Cloudflare Pages production variable to use a voice from your ElevenLabs account. When omitted, the app uses its default ElevenLabs voice.
+
 Chat uses Groq's `openai/gpt-oss-120b` model, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
 
 The repository's current Git history is about 1.1 MB. `node_modules/`, `dist/`, and generated Cloudflare bundles are excluded from Git, keeping dependencies and deployment output out of source history.

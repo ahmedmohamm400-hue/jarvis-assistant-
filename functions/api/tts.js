@@ -2,7 +2,7 @@ import { isRateLimited } from "../../lib/rate-limit.js";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 3_500;
 const SPEECH_TIMEOUT_MS = 22_000;
-const VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
+const DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
 
 const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   status,
@@ -54,11 +54,18 @@ export async function onRequestPost({ request, env = {} }) {
     if (text.length > MAX_TEXT_CHARS) return json({ error: "Please shorten the text before requesting speech." }, 413);
     if (!env.ELEVENLABS_API_KEY) return json({ error: "Premium voice is not configured." }, 503);
 
+    const voiceId = typeof env.ELEVENLABS_VOICE_ID === "string" && env.ELEVENLABS_VOICE_ID.trim()
+      ? env.ELEVENLABS_VOICE_ID.trim()
+      : DEFAULT_VOICE_ID;
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(voiceId)) {
+      return json({ error: "The premium voice configuration is invalid." }, 500);
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SPEECH_TIMEOUT_MS);
     let response;
     try {
-      response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}?output_format=mp3_44100_128`, {
+      response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
         method: "POST",
         headers: {
           "xi-api-key": env.ELEVENLABS_API_KEY,
@@ -93,11 +100,15 @@ export async function onRequestPost({ request, env = {} }) {
       }, status);
     }
     if (!response.body) return json({ error: "The voice service returned no audio." }, 502);
+    const contentType = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "audio/mpeg" && contentType !== "audio/mp3") {
+      return json({ error: "The voice service returned an unsupported audio format." }, 502);
+    }
 
     return new Response(response.body, {
       status: 200,
       headers: {
-        "Content-Type": "audio/mpeg",
+        "Content-Type": contentType,
         "Cache-Control": "no-store, max-age=0",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer"

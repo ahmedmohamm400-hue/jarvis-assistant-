@@ -48,3 +48,40 @@ test("speech endpoint returns audio and keeps credentials server-side", async (c
   assert.equal(outbound.options.headers["xi-api-key"], "server-only-test-key");
   assert.equal(JSON.parse(outbound.options.body).model_id, "eleven_turbo_v2_5");
 });
+
+test("speech endpoint uses the configured ElevenLabs voice ID", async (context) => {
+  const originalFetch = globalThis.fetch;
+  let outboundUrl = "";
+  globalThis.fetch = async (url) => {
+    outboundUrl = String(url);
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+  };
+  context.after(() => { globalThis.fetch = originalFetch; });
+
+  const response = await onRequestPost({
+    request: makeRequest(JSON.stringify({ text: "Hello" })),
+    env: { ELEVENLABS_API_KEY: "server-only-test-key", ELEVENLABS_VOICE_ID: "jarvis_custom_voice" }
+  });
+  assert.equal(response.status, 200);
+  assert.match(outboundUrl, /jarvis_custom_voice/);
+});
+
+test("speech endpoint rejects malformed voice IDs and non-audio provider responses", async (context) => {
+  const invalidVoice = await onRequestPost({
+    request: makeRequest(JSON.stringify({ text: "Hello" })),
+    env: { ELEVENLABS_API_KEY: "server-only-test-key", ELEVENLABS_VOICE_ID: "invalid/voice" }
+  });
+  assert.equal(invalidVoice.status, 500);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "not audio" }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" }
+  });
+  context.after(() => { globalThis.fetch = originalFetch; });
+  const invalidAudio = await onRequestPost({
+    request: makeRequest(JSON.stringify({ text: "Hello" })),
+    env: { ELEVENLABS_API_KEY: "server-only-test-key" }
+  });
+  assert.equal(invalidAudio.status, 502);
+});

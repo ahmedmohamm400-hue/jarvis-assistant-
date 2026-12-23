@@ -537,6 +537,56 @@ async function speak(message) {
   }
 }
 
+async function playSpeechMedia(audioBlob, generation) {
+  let audio = null;
+  try {
+    currentSpeechUrl = URL.createObjectURL(audioBlob);
+    audio = new Audio(currentSpeechUrl);
+    currentSpeechElement = audio;
+    audio.preload = 'auto';
+    audio.onplay = () => {
+      if (generation !== speechGeneration) return;
+      setAssistantMode('speaking');
+      scheduleSpeechInterruptionListener();
+    };
+    const playback = new Promise((resolve) => {
+      let settled = false;
+      const finish = (played) => {
+        if (settled) return;
+        settled = true;
+        const isCurrent = generation === speechGeneration;
+        if (isCurrent) {
+          currentSpeechElement = null;
+          if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+          currentSpeechUrl = '';
+          if (!played) setAssistantMode('idle');
+        }
+        resolve(played && isCurrent);
+      };
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      audio.onpause = () => {
+        if (generation !== speechGeneration) finish(false);
+      };
+    });
+    await audio.play();
+    if (await playback) {
+      setAssistantMode('idle');
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (generation !== speechGeneration) return false;
+    console.warn('J.A.R.V.I.S. media playback failed.', error);
+    if (currentSpeechElement === audio) {
+      currentSpeechElement = null;
+      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
+      currentSpeechUrl = '';
+    }
+    return false;
+  }
+}
+
 async function playSpeech(spoken) {
   const generation = ++speechGeneration;
   speechRequestController = new AbortController();
@@ -554,6 +604,12 @@ async function playSpeech(spoken) {
   } catch (error) {
     if (generation !== speechGeneration || error?.name === 'AbortError') return false;
     console.warn('J.A.R.V.I.S. premium speech request failed; using browser speech.', error);
+    showToast('ElevenLabs voice is unavailable. Using browser speech instead.');
+  }
+
+  if (audioBlob && generation === speechGeneration && voiceSessionActive) {
+    if (await playSpeechMedia(audioBlob, generation)) return true;
+    if (generation !== speechGeneration) return false;
   }
 
   if (audioBlob && generation === speechGeneration) {
@@ -589,50 +645,9 @@ async function playSpeech(spoken) {
       console.warn('J.A.R.V.I.S. Web Audio playback failed; trying media playback.', error);
     }
 
-    // Second choice: HTML media playback, which can decode MP3 independently of Web Audio.
-    try {
-      currentSpeechUrl = URL.createObjectURL(audioBlob);
-      const audio = new Audio(currentSpeechUrl);
-      currentSpeechElement = audio;
-      audio.preload = 'auto';
-      audio.onplay = () => {
-        if (generation !== speechGeneration) return;
-        setAssistantMode('speaking');
-        scheduleSpeechInterruptionListener();
-      };
-      const playback = new Promise((resolve) => {
-        let settled = false;
-        const finish = (played) => {
-          if (settled) return;
-          settled = true;
-          const isCurrent = generation === speechGeneration;
-          if (isCurrent) {
-            currentSpeechElement = null;
-            if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-            currentSpeechUrl = '';
-            if (!played) setAssistantMode('idle');
-          }
-          resolve(played && isCurrent);
-        };
-        audio.onended = () => finish(true);
-        audio.onerror = () => finish(false);
-        audio.onpause = () => {
-          if (generation !== speechGeneration) finish(false);
-        };
-      });
-      await audio.play();
-      if (await playback) { setAssistantMode('idle'); return true; }
-      if (generation !== speechGeneration) return false;
-      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-      currentSpeechUrl = '';
-      currentSpeechElement = null;
-    } catch (error) {
-      if (generation !== speechGeneration) return false;
-      console.warn('J.A.R.V.I.S. media playback failed; trying system speech.', error);
-      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-      currentSpeechUrl = '';
-      currentSpeechElement = null;
-    }
+    // Let the browser decode MP3 independently if Web Audio cannot play it.
+    if (await playSpeechMedia(audioBlob, generation)) return true;
+    if (generation !== speechGeneration) return false;
   }
 
   // Final choice: the operating system's speech engine.
