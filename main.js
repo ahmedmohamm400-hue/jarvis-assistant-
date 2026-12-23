@@ -109,6 +109,7 @@ let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
 let chatPending = false;
 let conversationHistory = [];
+let sessionTokenUsage = 0;
 let speechGeneration = 0;
 let speechRequestController = null;
 let speechAudioContext = null;
@@ -307,6 +308,16 @@ function escapeHTML(value) {
 function setText(id, value) {
   const element = $(id);
   if (element) element.textContent = String(value);
+}
+
+function updateTokenUsage(usage) {
+  const element = $('chat-usage');
+  if (!element || !usage) return;
+  const counts = [usage.promptTokens, usage.completionTokens, usage.totalTokens];
+  if (!counts.every((count) => Number.isSafeInteger(count) && count >= 0)) return;
+  sessionTokenUsage += usage.totalTokens;
+  element.hidden = false;
+  element.textContent = `This reply: ${usage.promptTokens} input + ${usage.completionTokens} output tokens · This page: ${sessionTokenUsage} reported tokens (not your plan allowance)`;
 }
 
 function bind(id, eventName, handler) {
@@ -656,6 +667,7 @@ async function talk(message) {
 
     const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
+    updateTokenUsage(data.usage);
     conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
     if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
     if (voiceSessionActive) await respond(finalReply, { sources: data.sources });

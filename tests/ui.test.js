@@ -96,6 +96,13 @@ test("memory vault exposes searchable, categorized and pinnable local memories",
   assert.match(js, /button\.dataset\.memoryAction === 'edit'/);
 });
 
+test("chat UI explains provider-reported token use without exposing plan balances", () => {
+  assert.match(html, /id="chat-usage"/);
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function updateTokenUsage\(usage\)/);
+  assert.match(js, /not your plan allowance/);
+});
+
 test("orb animation respects reduced-motion preferences", () => {
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
   assert.match(css, /@keyframes coreBreath/);

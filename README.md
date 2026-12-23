@@ -32,8 +32,13 @@ The Pages project is `jarvis-assistant`. The file-based Function at `functions/a
 
 Set these as Cloudflare Pages production secrets, not frontend variables:
 
-- `GROQ_API_KEY` — assistant responses.
+- `GROQ_API_KEY` — assistant responses. GitHub Copilot subscriptions are not runtime API credentials; J.A.R.V.I.S. requires a Groq API key.
 - `PARALLEL_API_KEY` — live web research.
+- `ELEVENLABS_API_KEY` — optional premium speech; browser speech remains the fallback.
+
+Chat uses Groq's `openai/gpt-oss-120b` model, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
+
+The repository's current Git history is about 1.1 MB. `node_modules/`, `dist/`, and generated Cloudflare bundles are excluded from Git, keeping dependencies and deployment output out of source history.
 
 The GitHub Actions workflow deploys with Wrangler and expects `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets. Direct Upload requires the static assets, compiled Pages Worker and `_routes.json` route configuration together.
 

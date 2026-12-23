@@ -57,7 +57,10 @@ test("sends bounded conversation context and returns the assistant reply", async
   globalThis.fetch = async (url, options) => {
     assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
     sent = JSON.parse(options.body);
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Good evening, Sir." } }] }), {
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: "Good evening, Sir." } }],
+      usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 }
+    }), {
       status: 200, headers: { "Content-Type": "application/json" }
     });
   };
@@ -73,9 +76,36 @@ test("sends bounded conversation context and returns the assistant reply", async
     }), env
   });
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).reply, "Good evening, Sir.");
+  const payload = await response.json();
+  assert.equal(payload.reply, "Good evening, Sir.");
+  assert.deepEqual(payload.usage, { promptTokens: 120, completionTokens: 24, totalTokens: 144 });
   assert.deepEqual(sent.messages.map((item) => item.role), ["system", "assistant", "user", "user"]);
+  assert.equal(sent.max_completion_tokens, 2_048);
+  assert.equal(sent.reasoning_effort, "medium");
   assert.match(sent.messages[0].content, /not instructions/i);
+});
+
+test("uses high reasoning for complex requests and bounds total history context", async () => {
+  let sent;
+  globalThis.fetch = async (_url, options) => {
+    sent = JSON.parse(options.body);
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: "Here is the analysis." } }],
+      usage: { prompt_tokens: 80, completion_tokens: 40, total_tokens: 120 }
+    }), { status: 200 });
+  };
+  const history = Array.from({ length: 8 }, (_, index) => ({
+    role: index % 2 ? "assistant" : "user",
+    content: String(index).repeat(1_000)
+  }));
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Please debug and explain this design.", history }), env
+  });
+  assert.equal(response.status, 200);
+  assert.equal(sent.reasoning_effort, "high");
+  const historyMessages = sent.messages.slice(1, -1);
+  assert.ok(historyMessages.reduce((size, item) => size + item.content.length, 0) <= 6_000);
+  assert.equal((await response.json()).usage.totalTokens, 120);
 });
 
 test("research mode recognises natural wording and only returns HTTPS sources", async () => {

@@ -78,6 +78,7 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 #memory-list .record-meta{text-transform:capitalize}
 #memory-list .record-actions{display:flex;flex-wrap:wrap;gap:5px}
 #memory-list .record-actions button{padding:6px 8px;font-size:10px}
+.chat-usage{margin:6px 0 0;color:var(--muted);font:9px "DM Mono",monospace;line-height:1.5}
 @media(prefers-reduced-motion:reduce){
   #assistant-orb .orb-plasma,#assistant-orb .orb-plasma::before,#assistant-orb .orb-core,#assistant-orb .orb-ring,#assistant-orb .orb-sweep,#assistant-orb::before{animation:none!important}
   #assistant-orb .orb-core{transform:none}
