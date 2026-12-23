@@ -40,6 +40,16 @@ test("chat form and voice recognition dispatch to an implemented chat handler", 
   assert.match(js, /void talk\(message\)/);
 });
 
+test("saved conversation history is restored after login and shown in the chat UI", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(html, /id="conversation-log"/);
+  assert.match(js, /async function restoreSavedConversation\(/);
+  assert.match(js, /fetch\('\/api\/history'/);
+  assert.match(js, /void restoreSavedConversation\(\)/);
+  assert.match(js, /method: 'POST'/);
+  assert.match(js, /method: 'DELETE'/);
+});
+
 
 test("chat input busy-state handler exists and controls the request lock", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");

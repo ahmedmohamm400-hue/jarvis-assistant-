@@ -1,26 +1,13 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { onRequestPost } from "../functions/api/chat.js";
+import { createMemoryDb } from "./memory-db.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 function createDb({ fail = false, count = 0 } = {}) {
-  return {
-    prepare() {
-      return {
-        bind() { return this; },
-        async first() {
-          if (fail) throw new Error("d1 unavailable");
-          return { total: count };
-        },
-        async run() {
-          if (fail) throw new Error("d1 unavailable");
-          return { success: true };
-        }
-      };
-    }
-  };
+  return createMemoryDb({ fail, rateCount: count });
 }
 
 function makeRequest(body, headers = {}) {

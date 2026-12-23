@@ -12,4 +12,4 @@ Please do not report exploitable vulnerabilities in public issues or discussions
 
 Provider credentials belong in Cloudflare Pages secrets or GitHub Actions secrets. Never commit secrets, local `.env` files, production exports, personal backups, or session data. Rotate any credential that is accidentally exposed.
 
-Chat requires the existing `JARVIS_LOGIN_PASSWORD` secret. The rate limiter fails closed if the `JARVIS_DB` D1 binding is missing or unavailable.
+Chat and conversation history require the existing `JARVIS_LOGIN_PASSWORD` secret. Saved messages are not publicly readable. The rate limiter fails closed if the `JARVIS_DB` D1 binding is missing or unavailable.
