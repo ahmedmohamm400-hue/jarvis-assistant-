@@ -5,6 +5,24 @@ import { onRequestPost } from "../functions/api/chat.js";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
+function createDb({ fail = false, count = 0 } = {}) {
+  return {
+    prepare() {
+      return {
+        bind() { return this; },
+        async first() {
+          if (fail) throw new Error("d1 unavailable");
+          return { total: count };
+        },
+        async run() {
+          if (fail) throw new Error("d1 unavailable");
+          return { success: true };
+        }
+      };
+    }
+  };
+}
+
 function makeRequest(body, headers = {}) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
   return new Request("https://jarvis.example/api/chat", {
@@ -12,13 +30,26 @@ function makeRequest(body, headers = {}) {
     headers: {
       "Content-Type": "application/json",
       "Origin": "https://jarvis.example",
+      Authorization: "Bearer test-login-password",
       ...headers
     },
     body: raw
   });
 }
 
-const env = { GROQ_API_KEY: "test-groq-key", PARALLEL_API_KEY: "test-parallel-key" };
+const env = {
+  GROQ_API_KEY: "test-groq-key",
+  PARALLEL_API_KEY: "test-parallel-key",
+  JARVIS_LOGIN_PASSWORD: "test-login-password",
+  JARVIS_DB: createDb()
+};
+
+function groqSuccess(content = "Good evening, Sir.") {
+  return new Response(JSON.stringify({
+    choices: [{ message: { content } }],
+    usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 }
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+}
 
 test("rejects malformed JSON", async () => {
   const response = await onRequestPost({ request: makeRequest("{"), env });
@@ -33,6 +64,42 @@ test("rejects cross-origin browser requests", async () => {
   assert.equal(response.status, 403);
 });
 
+test("rejects chat requests without the existing login password", async () => {
+  globalThis.fetch = async () => assert.fail("must not call any external service");
+  const missing = await onRequestPost({
+    request: makeRequest({ message: "Hello" }, { Authorization: "" }), env
+  });
+  assert.equal(missing.status, 401);
+  const wrong = await onRequestPost({
+    request: makeRequest({ message: "Hello" }, { Authorization: "Bearer wrong-password" }), env
+  });
+  assert.equal(wrong.status, 401);
+});
+
+test("fails closed when the login password secret is missing", async () => {
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_LOGIN_PASSWORD: "" }
+  });
+  assert.equal(response.status, 503);
+});
+
+test("rate limiter refuses chat when D1 is missing or failing", async () => {
+  globalThis.fetch = async () => assert.fail("must not call any external service");
+  const missingDb = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_DB: undefined }
+  });
+  assert.equal(missingDb.status, 503);
+  assert.match((await missingDb.json()).reply, /temporarily unavailable/);
+
+  const failingDb = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_DB: createDb({ fail: true }) }
+  });
+  assert.equal(failingDb.status, 503);
+});
+
 test("rejects non-JSON and oversized requests", async () => {
   const wrongType = await onRequestPost({
     request: makeRequest({ message: "Hello" }, { "Content-Type": "text/plain" }), env
@@ -44,11 +111,14 @@ test("rejects non-JSON and oversized requests", async () => {
   assert.equal(large.status, 413);
 });
 
-test("rejects empty messages and fails closed without an AI key", async () => {
+test("rejects empty messages and fails closed without an AI provider", async () => {
   const empty = await onRequestPost({ request: makeRequest({ message: "  " }), env });
   assert.equal(empty.status, 400);
   globalThis.fetch = async () => assert.fail("must not call any external service");
-  const response = await onRequestPost({ request: makeRequest({ message: "Hello" }), env: {} });
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { JARVIS_LOGIN_PASSWORD: "test-login-password", JARVIS_DB: createDb() }
+  });
   assert.equal(response.status, 503);
 });
 
@@ -57,12 +127,7 @@ test("sends bounded conversation context and returns the assistant reply", async
   globalThis.fetch = async (url, options) => {
     assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
     sent = JSON.parse(options.body);
-    return new Response(JSON.stringify({
-      choices: [{ message: { content: "Good evening, Sir." } }],
-      usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 }
-    }), {
-      status: 200, headers: { "Content-Type": "application/json" }
-    });
+    return groqSuccess();
   };
   const response = await onRequestPost({
     request: makeRequest({
@@ -78,6 +143,7 @@ test("sends bounded conversation context and returns the assistant reply", async
   assert.equal(response.status, 200);
   const payload = await response.json();
   assert.equal(payload.reply, "Good evening, Sir.");
+  assert.equal(payload.provider, "groq");
   assert.deepEqual(payload.usage, { promptTokens: 120, completionTokens: 24, totalTokens: 144 });
   assert.deepEqual(sent.messages.map((item) => item.role), ["system", "assistant", "user", "user"]);
   assert.equal(sent.max_completion_tokens, 2_048);
@@ -108,6 +174,88 @@ test("uses high reasoning for complex requests and bounds total history context"
   assert.equal((await response.json()).usage.totalTokens, 120);
 });
 
+test("falls through from Groq to Gemini when Groq is rate-limited", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (String(url).includes("api.groq.com")) {
+      return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
+    }
+    assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
+    assert.equal(options.headers["x-goog-api-key"], "test-gemini-key");
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: "Gemini fallback reply." }] } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 }
+    }), { status: 200 });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.reply, "Gemini fallback reply.");
+  assert.equal(payload.provider, "gemini");
+  assert.equal(calls[0], "https://api.groq.com/openai/v1/chat/completions");
+  assert.equal(calls.length, 2);
+});
+
+test("skips Gemini when GEMINI_API_KEY is missing and uses Workers AI", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("api.groq.com")) {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 402 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: {
+      ...env,
+      AI: {
+        async run(model, input) {
+          assert.equal(model, "@cf/meta/llama-3.1-8b-instruct");
+          assert.equal(input.messages.at(-1).content, "Hello");
+          return { response: "Workers AI fallback reply." };
+        }
+      }
+    }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.reply, "Workers AI fallback reply.");
+  assert.equal(payload.provider, "workers-ai");
+  assert.deepEqual(calls, ["https://api.groq.com/openai/v1/chat/completions"]);
+});
+
+test("falls through from Gemini to Workers AI after Groq fails", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("api.groq.com")) {
+      return new Response("nope", { status: 500 });
+    }
+    if (String(url).includes("generativelanguage.googleapis.com")) {
+      return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: {
+      ...env,
+      GEMINI_API_KEY: "test-gemini-key",
+      AI: { async run() { return { response: "Final fallback." }; } }
+    }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.provider, "workers-ai");
+  assert.equal(payload.reply, "Final fallback.");
+  assert.equal(calls.length, 2);
+});
+
 test("research mode recognises natural wording and only returns HTTPS sources", async () => {
   const calls = [];
   globalThis.fetch = async (url, options) => {
@@ -118,9 +266,7 @@ test("research mode recognises natural wording and only returns HTTPS sources", 
         { title: "Insecure source", url: "http://example.org/article", excerpts: ["Discard this"] }
       ] }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Here is the current information." } }] }), {
-      status: 200, headers: { "Content-Type": "application/json" }
-    });
+    return groqSuccess("Here is the current information.");
   };
   const response = await onRequestPost({
     request: makeRequest({ message: "Please look up current German tax rules." }), env
@@ -134,6 +280,46 @@ test("research mode recognises natural wording and only returns HTTPS sources", 
   assert.match(calls[1].options.body, /https:\/\/example\.com\/article/);
 });
 
+test("falls back from Parallel to Tavily when Parallel is exhausted", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      assert.equal(options.headers.Authorization, "Bearer test-tavily-key");
+      return new Response(JSON.stringify({
+        results: [{ title: "Tavily source", url: "https://example.com/tavily", content: "Fallback excerpt" }]
+      }), { status: 200 });
+    }
+    return groqSuccess("Research complete.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Research this subject" }),
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.slice(0, 2), ["https://eu.parallel.ai/v1/search", "https://api.tavily.com/search"]);
+  assert.deepEqual(payload.sources, [{ title: "Tavily source", url: "https://example.com/tavily" }]);
+});
+
+test("skips Tavily cleanly when TAVILY_API_KEY is missing", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Research this subject" }), env
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(calls, ["https://eu.parallel.ai/v1/search"]);
+});
 
 test("recognises a plain look-up request without recency keywords", async () => {
   const calls = [];
@@ -142,13 +328,12 @@ test("recognises a plain look-up request without recency keywords", async () => 
     if (url === "https://eu.parallel.ai/v1/search") {
       return new Response(JSON.stringify({ results: [{ title: "History source", url: "https://example.com/history", excerpts: ["A source excerpt"] }] }), { status: 200 });
     }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Here is the background." } }] }), { status: 200 });
+    return groqSuccess("Here is the background.");
   };
   const response = await onRequestPost({ request: makeRequest({ message: "Please look up the history of the Berlin Wall." }), env });
   assert.equal(response.status, 200);
   assert.equal(calls[0], "https://eu.parallel.ai/v1/search");
 });
-
 
 test("drops HTTPS URLs containing embedded credentials", async () => {
   const calls = [];
@@ -160,7 +345,7 @@ test("drops HTTPS URLs containing embedded credentials", async () => {
         { title: "Safe URL", url: "https://example.com/public", excerpts: ["Safe excerpt"] }
       ] }), { status: 200 });
     }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Research complete." } }] }), { status: 200 });
+    return groqSuccess("Research complete.");
   };
   const response = await onRequestPost({ request: makeRequest({ message: "Research this subject" }), env });
   const payload = await response.json();

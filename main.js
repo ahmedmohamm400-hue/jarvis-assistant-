@@ -1,5 +1,5 @@
 import { commandPrompts } from './commands.js';
-import { getSpeechTranscript, isStopSpeechCommand } from './voice-utils.js';
+import { getSpeechTranscript, isStopSpeechCommand, pickPreferredEnglishVoice } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
 
@@ -114,13 +114,9 @@ let sessionTokenUsage = 0;
 const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
 let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
 let speechGeneration = 0;
-let speechRequestController = null;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
-let speechAudioContext = null;
-let currentSpeechSource = null;
-let currentSpeechElement = null;
-let currentSpeechUrl = '';
+let loginPassword = '';
 let recognition = null;
 let interruptionRecognition = null;
 let interruptionStartTimer = null;
@@ -390,26 +386,50 @@ function renderResponse(message, sources = []) {
   }
 }
 
+function speechSynthesisAvailable() {
+  return 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
+}
+
 function unlockSpeechAudio() {
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) return Promise.resolve(false);
+  if (!speechSynthesisAvailable()) return Promise.resolve(false);
   try {
-    if (!speechAudioContext || speechAudioContext.state === 'closed') speechAudioContext = new AudioContextClass();
-    // Calling resume synchronously inside a real tap preserves iOS Safari's user activation.
-    const resumed = speechAudioContext.state === 'suspended' ? speechAudioContext.resume() : Promise.resolve();
-    return Promise.resolve(resumed).then(() => {
-      if (speechAudioContext.state !== 'running') return false;
-      const buffer = speechAudioContext.createBuffer(1, 1, speechAudioContext.sampleRate);
-      const source = speechAudioContext.createBufferSource();
-      source.buffer = buffer;
-      source.connect(speechAudioContext.destination);
-      source.start(0);
-      return true;
-    }).catch((error) => { console.warn('Audio output could not be unlocked.', error); return false; });
+    // A silent utterance during a real tap preserves iOS Safari's user activation.
+    const primer = new SpeechSynthesisUtterance(' ');
+    primer.volume = 0;
+    primer.rate = 2;
+    window.speechSynthesis.speak(primer);
+    window.speechSynthesis.cancel();
+    return Promise.resolve(true);
   } catch (error) {
-    console.warn('Audio output could not be prepared.', error);
+    console.warn('Speech synthesis could not be unlocked.', error);
     return Promise.resolve(false);
   }
+}
+
+function loadSpeechVoices() {
+  if (!speechSynthesisAvailable()) return Promise.resolve([]);
+  const existing = window.speechSynthesis.getVoices();
+  if (existing.length) return Promise.resolve(existing);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(window.speechSynthesis.getVoices());
+    };
+    window.speechSynthesis.addEventListener('voiceschanged', finish, { once: true });
+    window.setTimeout(finish, 700);
+  });
+}
+
+function chatAuthHeaders() {
+  return loginPassword
+    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPassword}` }
+    : { 'Content-Type': 'application/json' };
+}
+
+function setLoginStatus(message) {
+  setText('login-status', message);
 }
 
 function respond(message, options = {}) {
@@ -505,11 +525,6 @@ function cancelSpeechPlayback() {
   speechActivityGeneration += 1;
   speechOutputActive = false;
   stopSpeechInterruptionListener();
-  speechRequestController?.abort();
-  speechRequestController = null;
-  if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} currentSpeechSource = null; }
-  if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
-  if (currentSpeechUrl) { URL.revokeObjectURL(currentSpeechUrl); currentSpeechUrl = ''; }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
 }
@@ -528,45 +543,47 @@ async function speak(message) {
     if (activityGeneration === speechActivityGeneration) {
       stopSpeechInterruptionListener();
       speechOutputActive = false;
-      speechRequestController = null;
       updateVoiceButton();
     }
   }
 }
 
-async function playSpeechMedia(audioBlob, generation) {
-  let audio = null;
+async function playSpeech(spoken) {
+  const generation = ++speechGeneration;
+  if (!speechSynthesisAvailable()) {
+    setAssistantMode('error', 'BROWSER VOICE UNAVAILABLE');
+    showToast('Spoken replies are unavailable in this browser.', 'error');
+    return false;
+  }
+
   try {
-    currentSpeechUrl = URL.createObjectURL(audioBlob);
-    audio = new Audio(currentSpeechUrl);
-    currentSpeechElement = audio;
-    audio.preload = 'auto';
-    audio.onplay = () => {
-      if (generation !== speechGeneration) return;
-      setAssistantMode('speaking');
-      scheduleSpeechInterruptionListener();
-    };
+    const voices = await loadSpeechVoices();
+    if (generation !== speechGeneration) return false;
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    const voice = pickPreferredEnglishVoice(voices, 'en-GB');
+    if (voice) utterance.voice = voice;
+    utterance.lang = voice?.lang || 'en-GB';
+    utterance.rate = 1;
+    utterance.pitch = 1;
+
     const playback = new Promise((resolve) => {
       let settled = false;
       const finish = (played) => {
         if (settled) return;
         settled = true;
-        const isCurrent = generation === speechGeneration;
-        if (isCurrent) {
-          currentSpeechElement = null;
-          if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-          currentSpeechUrl = '';
-          if (!played) setAssistantMode('idle');
-        }
-        resolve(played && isCurrent);
+        resolve(played && generation === speechGeneration);
       };
-      audio.onended = () => finish(true);
-      audio.onerror = () => finish(false);
-      audio.onpause = () => {
-        if (generation !== speechGeneration) finish(false);
+      utterance.onstart = () => {
+        if (generation !== speechGeneration) return;
+        setAssistantMode('speaking');
+        scheduleSpeechInterruptionListener();
       };
+      utterance.onend = () => finish(true);
+      utterance.onerror = () => finish(false);
     });
-    await audio.play();
+
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
     if (await playback) {
       setAssistantMode('idle');
       return true;
@@ -574,84 +591,11 @@ async function playSpeechMedia(audioBlob, generation) {
     return false;
   } catch (error) {
     if (generation !== speechGeneration) return false;
-    console.warn('J.A.R.V.I.S. media playback failed.', error);
-    if (currentSpeechElement === audio) {
-      currentSpeechElement = null;
-      if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-      currentSpeechUrl = '';
-    }
+    console.warn('J.A.R.V.I.S. browser speech failed.', error);
+    setAssistantMode('error', 'BROWSER VOICE UNAVAILABLE');
+    showToast('Spoken replies could not be played in this browser.', 'error');
     return false;
   }
-}
-
-async function playSpeech(spoken) {
-  const generation = ++speechGeneration;
-  speechRequestController = new AbortController();
-
-  let audioBlob = null;
-  try {
-    const response = await fetch('/api/tts', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: spoken }), signal: speechRequestController.signal
-    });
-    if (!response.ok) throw new Error(`Speech service returned ${response.status}.`);
-    audioBlob = await response.blob();
-    if (generation !== speechGeneration) return false;
-    if (!audioBlob.size || !audioBlob.type.startsWith('audio/')) throw new Error('Speech service returned invalid audio.');
-  } catch (error) {
-    if (generation !== speechGeneration || error?.name === 'AbortError') return false;
-    console.warn('J.A.R.V.I.S. ElevenLabs speech request failed.', error);
-    setAssistantMode('error', 'ELEVENLABS VOICE UNAVAILABLE');
-    showToast('ElevenLabs voice is unavailable. Check your API key and voice ID.', 'error');
-    return false;
-  }
-
-  if (audioBlob && generation === speechGeneration && voiceSessionActive) {
-    if (await playSpeechMedia(audioBlob, generation)) return true;
-    if (generation !== speechGeneration) return false;
-  }
-
-  if (audioBlob && generation === speechGeneration) {
-    // First choice: a context primed directly by the user's microphone/send tap.
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!speechAudioContext && AudioContextClass) speechAudioContext = new AudioContextClass();
-      if (speechAudioContext) {
-        if (speechAudioContext.state === 'suspended') await speechAudioContext.resume();
-        if (speechAudioContext.state !== 'running') throw new Error(`AudioContext is ${speechAudioContext.state}.`);
-        const bytes = await audioBlob.arrayBuffer();
-        const audioBuffer = await speechAudioContext.decodeAudioData(bytes);
-        if (generation !== speechGeneration) return false;
-        const source = speechAudioContext.createBufferSource();
-        source.buffer = audioBuffer;
-        source.connect(speechAudioContext.destination);
-        currentSpeechSource = source;
-        const playback = new Promise((resolve) => {
-          source.onended = () => {
-            const isCurrent = generation === speechGeneration;
-            if (isCurrent) { currentSpeechSource = null; setAssistantMode('idle'); }
-            resolve(isCurrent);
-          };
-          source.start(0);
-          setAssistantMode('speaking');
-          scheduleSpeechInterruptionListener();
-        });
-        return await playback;
-      }
-      throw new Error('Web Audio is not supported.');
-    } catch (error) {
-      if (generation !== speechGeneration) return false;
-      console.warn('J.A.R.V.I.S. Web Audio playback failed; trying media playback.', error);
-    }
-
-    // Let the browser decode MP3 independently if Web Audio cannot play it.
-    if (await playSpeechMedia(audioBlob, generation)) return true;
-    if (generation !== speechGeneration) return false;
-  }
-
-  setAssistantMode('error', 'ELEVENLABS AUDIO COULD NOT BE PLAYED');
-  showToast('ElevenLabs audio could not be played. Check your device audio output.', 'error');
-  return false;
 }
 
 
@@ -710,6 +654,12 @@ async function talk(message) {
     return;
   }
 
+  if (!loginPassword) {
+    respond('Please enter the J.A.R.V.I.S. login password before chatting, Sir.', { speak: false });
+    $('login-password')?.focus();
+    return;
+  }
+
   setChatBusy(true);
   const researchRequested = isResearchRequest(prompt);
   setAssistantMode(
@@ -728,7 +678,7 @@ async function talk(message) {
   try {
     const response = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: chatAuthHeaders(),
       body: JSON.stringify({
         message: prompt,
         memories: selectRelevantMemories(state.memories, prompt, 10),
@@ -744,6 +694,11 @@ async function talk(message) {
       throw new Error('The chat service returned an unreadable response.');
     }
 
+    if (response.status === 401) {
+      loginPassword = '';
+      setLoginStatus('Authentication failed. Enter the login password again.');
+      $('login-password')?.focus();
+    }
     if (!response.ok) {
       const serverMessage = typeof data.reply === 'string' ? data.reply : '';
       throw new Error(serverMessage || `The chat service returned error ${response.status}.`);
@@ -773,6 +728,20 @@ async function talk(message) {
     setChatBusy(false);
   }
 }
+
+bind('login-form', 'submit', (event) => {
+  event.preventDefault();
+  void unlockSpeechAudio();
+  const input = $('login-password');
+  const password = typeof input?.value === 'string' ? input.value : '';
+  if (!password) {
+    setLoginStatus('Enter the existing J.A.R.V.I.S. login password.');
+    return;
+  }
+  loginPassword = password;
+  if (input) input.value = '';
+  setLoginStatus('Chat unlocked for this browser tab. The password is not stored.');
+});
 
 bind('chat-form', 'submit', (event) => {
   event.preventDefault();

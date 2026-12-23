@@ -24,11 +24,11 @@ test("orb uses the particle-wave nucleus and layered energy shell", () => {
   assert.match(html, /class="orb-core"><span aria-hidden="true"><\/span><\/div>/);
 });
 
-test("speech output unlocks Web Audio on user interaction for iOS Safari", () => {
+test("speech output unlocks browser speech synthesis on user interaction", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /function unlockSpeechAudio\(\)/);
-  assert.match(js, /speechAudioContext\.resume\(\)/);
-  assert.match(js, /decodeAudioData\(bytes\)/);
+  assert.match(js, /speechSynthesisAvailable\(\)/);
+  assert.match(js, /new SpeechSynthesisUtterance\(' '\)/);
   assert.match(js, /void unlockSpeechAudio\(\)/);
 });
 
@@ -70,9 +70,9 @@ test("voice mode stays active and resumes listening after spoken replies", () =>
 
 test("voice reply playback waits for completion and releases on cancellation", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(js, /audio\.onended = \(\) => finish\(true\)/);
-  assert.match(js, /audio\.onpause = \(\) => \{/);
-  assert.match(js, /return await playback/);
+  assert.match(js, /utterance\.onend = \(\) => finish\(true\)/);
+  assert.match(js, /utterance\.onerror = \(\) => finish\(false\)/);
+  assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
   assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
 });
 
@@ -92,19 +92,21 @@ test("active voice conversations listen for stop commands during speech playback
   assert.match(js, /scheduleSpeechInterruptionListener\(\)/);
 });
 
-test("voice interruption monitoring starts after audio playback begins", () => {
+test("voice interruption monitoring starts after browser speech begins", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const speakFunction = js.slice(js.indexOf("async function speak("), js.indexOf("async function playSpeech("));
   assert.doesNotMatch(speakFunction, /startSpeechInterruptionListener/);
-  assert.match(js, /source\.start\(0\);\s+setAssistantMode\('speaking'\);\s+scheduleSpeechInterruptionListener\(\)/);
+  assert.match(js, /utterance\.onstart = \(\) => \{\s+if \(generation !== speechGeneration\) return;\s+setAssistantMode\('speaking'\);\s+scheduleSpeechInterruptionListener\(\)/);
 });
 
-test("voice conversations use ElevenLabs MP3 without falling back to browser speech", () => {
+test("voice conversations use browser speech synthesis and fail gracefully when it is unavailable", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(js, /if \(audioBlob && generation === speechGeneration && voiceSessionActive\) \{\s+if \(await playSpeechMedia\(audioBlob, generation\)\) return true/);
-  assert.match(js, /ElevenLabs voice is unavailable\. Check your API key and voice ID\./);
-  assert.doesNotMatch(js, /SpeechSynthesisUtterance|speechSynthesis\.speak/);
-  assert.doesNotMatch(html, /id="browser-voice"|id="speech-rate"/);
+  assert.match(js, /pickPreferredEnglishVoice\(voices, 'en-GB'\)/);
+  assert.match(js, /Spoken replies are unavailable in this browser\./);
+  assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
+  assert.doesNotMatch(js, /\/api\/tts|ElevenLabs/);
+  assert.match(js, /Authorization: `Bearer \$\{loginPassword\}`/);
+  assert.match(html, /id="login-password"/);
 });
 
 test("mobile navigation opens one selected panel instead of a long scrolling dashboard", () => {
@@ -177,7 +179,8 @@ test('chat context, memory controls and voice feedback are exposed accessibly', 
 });
 
 
-test('ElevenLabs is identified as the spoken reply provider', () => {
-  assert.match(html, /ELEVENLABS/);
+test('browser speech is identified as the spoken reply provider', () => {
+  assert.match(html, /BROWSER VOICE/);
   assert.match(html, /Voice input language/);
+  assert.doesNotMatch(html, /ELEVENLABS/);
 });
