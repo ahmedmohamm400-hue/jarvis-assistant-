@@ -1,6 +1,7 @@
 import { commandPrompts } from './commands.js';
 import { getSpeechTranscript } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
+import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -108,8 +109,13 @@ const state = {
 let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
 let chatPending = false;
-let conversationHistory = [];
+let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
 let sessionTokenUsage = 0;
+const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
+let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
+let browserVoiceURI = storage.get('browserVoiceURI', '');
+const savedSpeechRate = Number(storage.get('speechRate', 0.94));
+let speechRate = Number.isFinite(savedSpeechRate) ? Math.min(1.2, Math.max(0.8, savedSpeechRate)) : 0.94;
 let speechGeneration = 0;
 let speechRequestController = null;
 let speechAudioContext = null;
@@ -185,11 +191,12 @@ function formatMoney(value) {
 }
 
 function getBalance() {
-  return state.transactions.reduce((balance, transaction) => {
-    const amount = Number(transaction.amount);
-    if (!Number.isFinite(amount)) return balance;
-    return balance + (transaction.type === 'income' ? amount : -amount);
+  const cents = state.transactions.reduce((total, transaction) => {
+    const amount = Math.round(Number(transaction.amount) * 100);
+    if (!Number.isFinite(amount)) return total;
+    return total + (transaction.type === 'income' ? amount : -amount);
   }, 0);
+  return cents / 100;
 }
 
 function updateClock() {
@@ -206,27 +213,29 @@ function renderTasks() {
   list.replaceChildren();
   setText('task-stat', String(state.tasks.filter((task) => !task.done).length));
   if (!state.tasks.length) {
-    list.append(createRecordRow('No tasks yet. Add the next clear action.'));
+  const empty = createRecordRow('No tasks yet. Add the next clear action.');
+  empty.className = 'empty';
+  list.append(empty);
     return;
   }
   state.tasks.slice().reverse().forEach((task) => {
     const li = document.createElement('li');
-    li.className = 'task-record';
-    const label = document.createElement('label');
+    li.className = task.done ? 'done' : '';
     const checkbox = document.createElement('input');
+    checkbox.className = 'task-check';
     checkbox.type = 'checkbox';
     checkbox.checked = task.done;
     checkbox.dataset.task = task.id;
     const text = document.createElement('span');
+    text.className = 'task-text';
     text.textContent = task.text;
-    text.className = task.done ? 'completed' : '';
-    label.append(checkbox, text);
     const remove = document.createElement('button');
+    remove.className = 'ghost';
     remove.type = 'button';
     remove.dataset.deleteTask = task.id;
-    remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', `Remove task ${task.text}`);
-    li.append(label, remove);
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Delete task ${task.text}`);
+    li.append(checkbox, text, remove);
     list.append(li);
   });
 }
@@ -236,21 +245,21 @@ function renderFinances() {
   if (list) {
     list.replaceChildren();
     if (!state.transactions.length) {
-      list.append(createRecordRow('No transactions yet.'));
+      const empty = createRecordRow('No transactions recorded.');
+      empty.className = 'empty';
+      list.append(empty);
     } else {
-      state.transactions.slice().reverse().slice(0, 20).forEach((transaction) => {
+      state.transactions.slice(-5).reverse().forEach((transaction) => {
         const li = document.createElement('li');
-        li.className = 'finance-record';
-        const amount = document.createElement('b');
-        amount.textContent = `${transaction.type === 'income' ? '+' : '-'}${formatMoney(transaction.amount)}`;
         const label = document.createElement('span');
-        label.textContent = transaction.label;
+        label.textContent = `${transaction.label} · ${transaction.type === 'income' ? '+' : '−'}${formatMoney(transaction.amount)}`;
         const remove = document.createElement('button');
+        remove.className = 'ghost';
         remove.type = 'button';
         remove.dataset.deleteFinance = transaction.id;
-        remove.textContent = 'Remove';
-        remove.setAttribute('aria-label', `Remove transaction ${transaction.label}`);
-        li.append(label, amount, remove);
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `Delete transaction ${transaction.label}`);
+        li.append(label, remove);
         list.append(li);
       });
     }
@@ -258,6 +267,8 @@ function renderFinances() {
   const balance = getBalance();
   setText('balance-stat', formatMoney(balance));
   setText('finance-total', formatMoney(balance));
+  const total = $('finance-total');
+  if (total) total.style.color = balance < 0 ? '#e6bd70' : '#73dfb0';
 }
 
 function renderReminders() {
@@ -265,23 +276,22 @@ function renderReminders() {
   if (!list) return;
   list.replaceChildren();
   if (!state.reminders.length) {
-    list.append(createRecordRow('No reminders set.'));
+    const empty = createRecordRow('No reminders set.');
+    empty.className = 'empty';
+    list.append(empty);
     return;
   }
   state.reminders.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).forEach((reminder) => {
     const li = document.createElement('li');
-    li.className = 'reminder-record';
     const main = document.createElement('span');
-    main.className = 'record-main';
-    main.textContent = reminder.text;
-    const meta = document.createElement('small');
-    meta.textContent = `${reminder.sent ? 'Delivered · ' : ''}${reminderDateFormatter.format(new Date(reminder.at))}`;
+    main.textContent = `${reminder.text} · ${reminderDateFormatter.format(new Date(reminder.at))}`;
     const remove = document.createElement('button');
+    remove.className = 'ghost';
     remove.type = 'button';
     remove.dataset.deleteReminder = reminder.id;
-    remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', `Remove reminder ${reminder.text}`);
-    li.append(main, meta, remove);
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Delete reminder ${reminder.text}`);
+    li.append(main, remove);
     list.append(li);
   });
 }
@@ -293,16 +303,6 @@ function render() {
   renderFinances();
   renderReminders();
   renderMemories();
-}
-
-function escapeHTML(value) {
-  return String(value).replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[character]);
 }
 
 function setText(id, value) {
@@ -545,9 +545,12 @@ async function speak(message) {
   }
   try {
     const utterance = new SpeechSynthesisUtterance(spoken);
-    utterance.lang = 'en-GB'; utterance.rate = 0.94; utterance.pitch = 0.92;
+    utterance.lang = voiceLanguage; utterance.rate = speechRate; utterance.pitch = 0.92;
     const voices = window.speechSynthesis.getVoices();
-    const preferredVoice = voices.find((voice) => /^en-GB$/i.test(voice.lang)) || voices.find((voice) => /^en/i.test(voice.lang));
+    const languagePrefix = voiceLanguage.split('-')[0].toLowerCase();
+    const preferredVoice = voices.find((voice) => voice.voiceURI === browserVoiceURI)
+      || voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
+      || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
     if (preferredVoice) utterance.voice = preferredVoice;
     utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
     return await new Promise((resolve) => {
@@ -668,8 +671,8 @@ async function talk(message) {
     const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
     updateTokenUsage(data.usage);
-    conversationHistory.push({ role: 'user', content: prompt.slice(0, 1_000) }, { role: 'assistant', content: finalReply.slice(0, 1_000) });
-    if (conversationHistory.length > 8) conversationHistory = conversationHistory.slice(-8);
+    conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
+    storage.set('conversationHistory', conversationHistory);
     if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
@@ -757,10 +760,10 @@ function renderMemories() {
   });
 }
 
+bind('memory-search', 'input', renderMemories);
 bind('memory-form', 'submit', (event) => {
   event.preventDefault();
-  const input = $('memory-input');
-  const value = asText(input?.value, 300);
+  const input = $('memory-input'); const value = asText(input?.value, 300);
   if (!value) return;
   if (state.memories.length >= MAX_MEMORIES) {
     respond(`Your memory list is full. Remove an older entry before adding another, Sir.`);
@@ -787,8 +790,6 @@ bind('memory-form', 'submit', (event) => {
   setText('memory-stat', String(state.memories.length));
   renderMemories();
 });
-
-bind('memory-search', 'input', renderMemories);
 
 bind('memory-list', 'click', (event) => {
   const button = event.target.closest?.('button[data-memory-action]');
@@ -983,6 +984,60 @@ bind('briefing-button', 'click', () => {
   }
 });
 
+function renderBrowserVoices() {
+  const select = $('browser-voice');
+  if (!select || !('speechSynthesis' in window)) return;
+  const current = browserVoiceURI;
+  const voices = window.speechSynthesis.getVoices();
+  select.replaceChildren();
+  const automatic = document.createElement('option'); automatic.value = ''; automatic.textContent = 'Automatic for selected language'; select.append(automatic);
+  voices.forEach((voice) => {
+    const option = document.createElement('option'); option.value = voice.voiceURI;
+    option.textContent = `${voice.name} · ${voice.lang}`; select.append(option);
+  });
+  select.value = voices.some((voice) => voice.voiceURI === current) ? current : '';
+}
+
+const browserVoiceSelect = $('browser-voice');
+if (browserVoiceSelect) {
+  renderBrowserVoices();
+  if ('speechSynthesis' in window) window.speechSynthesis.addEventListener?.('voiceschanged', renderBrowserVoices);
+  browserVoiceSelect.addEventListener('change', () => {
+    browserVoiceURI = browserVoiceSelect.value;
+    storage.set('browserVoiceURI', browserVoiceURI);
+  });
+}
+const speechRateControl = $('speech-rate');
+if (speechRateControl) {
+  speechRateControl.value = String(speechRate);
+  setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
+  speechRateControl.addEventListener('input', () => {
+    const next = Number(speechRateControl.value);
+    if (!Number.isFinite(next)) return;
+    speechRate = Math.min(1.2, Math.max(0.8, next));
+    storage.set('speechRate', speechRate);
+    setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
+  });
+}
+
+const voiceLanguageSelect = $('voice-language');
+if (voiceLanguageSelect) {
+  voiceLanguageSelect.value = voiceLanguage;
+  voiceLanguageSelect.addEventListener('change', () => {
+    const nextLanguage = voiceLanguageSelect.value;
+    if (!['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(nextLanguage)) return;
+    voiceLanguage = nextLanguage; storage.set('voiceLanguage', voiceLanguage);
+    setText('assistant-activity', `VOICE LANGUAGE · ${voiceLanguage}`);
+  });
+}
+
+bind('clear-conversation', 'click', () => {
+  if (!window.confirm('Clear saved conversation context on this device?')) return;
+  conversationHistory = [];
+  if (storage.set('conversationHistory', [])) respond('Conversation context cleared from this device.', { speak: false });
+  else respond('I could not clear the saved conversation context. Please check browser storage.', { speak: false });
+});
+
 bind('voice-toggle', 'click', () => {
   speakReplies = !speakReplies;
   storage.set('speakReplies', speakReplies);
@@ -1056,7 +1111,7 @@ function startVoiceRecognition() {
   try {
     const activeRecognition = new SpeechRecognitionAPI();
     recognition = activeRecognition;
-    activeRecognition.lang = 'en-GB';
+    activeRecognition.lang = voiceLanguage;
     // One utterance per recognizer is more reliable on iPhone Safari. The session
     // itself stays active and starts a fresh recognizer after each assistant reply.
     activeRecognition.continuous = false;
@@ -1064,6 +1119,7 @@ function startVoiceRecognition() {
     activeRecognition.maxAlternatives = 1;
     const messageInput = $('message');
     if (messageInput) messageInput.value = '';
+    setText('voice-transcript', 'LISTENING · SPEAK WHEN READY');
     voiceInputPending = true;
     updateVoiceButton();
 
@@ -1077,6 +1133,7 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       const transcript = getSpeechTranscript(event.results);
       if (transcript && messageInput) messageInput.value = transcript;
+      setText('voice-transcript', transcript ? `LIVE TRANSCRIPT · ${transcript}` : 'LISTENING · SPEAK WHEN READY');
     };
 
     activeRecognition.onerror = (event) => {
@@ -1097,6 +1154,7 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       recognition = null;
       const transcript = messageInput?.value?.trim() || '';
+      if (transcript) setText('voice-transcript', `HEARD · ${transcript}`);
       voiceInputPending = false;
       updateVoiceButton();
 

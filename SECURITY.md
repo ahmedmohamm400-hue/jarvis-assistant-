@@ -2,7 +2,7 @@
 
 ## Supported deployment
 
-The actively maintained deployment is Cloudflare Pages. Deployment is manual: run the Cloudflare Pages workflow on `main` for Production, or on any other branch for a Preview.
+The actively maintained deployment is Cloudflare Pages. Pushes to `main` run verification and deploy to Production. Run the Cloudflare Pages workflow manually on another branch to deploy a Preview. The workflow fails unless the required Cloudflare credentials are configured.
 
 ## Reporting a vulnerability
 

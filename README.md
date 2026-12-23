@@ -44,6 +44,6 @@ The GitHub Actions workflow deploys with Wrangler and expects `CLOUDFLARE_API_TO
 
 ## Data, privacy and limitations
 
-Notes, goals, habits, journal entries, tasks, reminders, finance records, focus sessions, memories, and UI preferences are stored in this browser's local storage. Conversation context is held in the current page session only. Data is not encrypted cloud storage and does not synchronise across devices. Use Export backup regularly if the local data matters to you.
+Notes, goals, habits, journal entries, tasks, reminders, finance records, focus sessions, memories, conversation context, and UI preferences are stored in this browser's local storage. Relevant memories and recent conversation history are sent to the configured AI provider with each chat request. Data is not encrypted cloud storage and does not synchronise across devices. Use Export backup regularly if the local data matters to you.
 
 Speech and microphone access depend on browser support and device permissions. Calendar support is `.ics` export, not live calendar sync. Gmail, Google Calendar and weather are not connected to this standalone site. The API route should have a Cloudflare rate-limiting rule configured to protect provider quotas against automated abuse.
