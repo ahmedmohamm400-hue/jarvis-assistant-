@@ -76,6 +76,14 @@ test("voice reply playback waits for completion and releases on cancellation", (
   assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
 });
 
+test("the microphone control interrupts active speech and stays enabled while speaking", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function cancelSpeechPlayback\(\)/);
+  assert.match(js, /if \(speechOutputActive\) \{\s+cancelSpeechPlayback\(\)/);
+  assert.match(js, /mic\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
+  assert.match(js, /stoppingSpeech \? 'Stop speech playback'/);
+});
+
 test("core dashboard renders task, finance, reminder and clock state", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /function updateClock\(\)/);

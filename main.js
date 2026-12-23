@@ -118,6 +118,8 @@ const savedSpeechRate = Number(storage.get('speechRate', 0.94));
 let speechRate = Number.isFinite(savedSpeechRate) ? Math.min(1.2, Math.max(0.8, savedSpeechRate)) : 0.94;
 let speechGeneration = 0;
 let speechRequestController = null;
+let speechActivityGeneration = 0;
+let speechOutputActive = false;
 let speechAudioContext = null;
 let currentSpeechSource = null;
 let currentSpeechElement = null;
@@ -437,17 +439,41 @@ function speechText(message) {
     .slice(0, 3_500);
 }
 
-async function speak(message) {
-  const spoken = speechText(message);
-  if (!spoken || !speakReplies) return false;
-
-  const generation = ++speechGeneration;
+function cancelSpeechPlayback() {
+  speechGeneration += 1;
+  speechActivityGeneration += 1;
+  speechOutputActive = false;
   speechRequestController?.abort();
-  speechRequestController = new AbortController();
+  speechRequestController = null;
   if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} currentSpeechSource = null; }
   if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
   if (currentSpeechUrl) { URL.revokeObjectURL(currentSpeechUrl); currentSpeechUrl = ''; }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  updateVoiceButton();
+}
+
+async function speak(message) {
+  const spoken = speechText(message);
+  if (!spoken || !speakReplies) return false;
+
+  cancelSpeechPlayback();
+  const activityGeneration = ++speechActivityGeneration;
+  speechOutputActive = true;
+  updateVoiceButton();
+  try {
+    return await playSpeech(spoken);
+  } finally {
+    if (activityGeneration === speechActivityGeneration) {
+      speechOutputActive = false;
+      speechRequestController = null;
+      updateVoiceButton();
+    }
+  }
+}
+
+async function playSpeech(spoken) {
+  const generation = ++speechGeneration;
+  speechRequestController = new AbortController();
 
   let audioBlob = null;
   try {
@@ -587,7 +613,7 @@ function setChatBusy(busy) {
     send.setAttribute('aria-label', chatPending ? 'J.A.R.V.I.S. is responding' : 'Send message');
   }
   if (mic) {
-    mic.disabled = chatPending && !voiceSessionActive;
+    mic.disabled = chatPending && !voiceSessionActive && !speechOutputActive;
     mic.setAttribute('aria-busy', String(chatPending));
   }
 }
@@ -1046,14 +1072,7 @@ bind('voice-toggle', 'click', () => {
   if (button) button.setAttribute('aria-pressed', String(speakReplies));
 
   if (!speakReplies) {
-    speechGeneration += 1;
-    speechRequestController?.abort();
-    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
-    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
-    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechSource = null;
-    currentSpeechUrl = '';
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    cancelSpeechPlayback();
     if (!recognition && !chatPending) setAssistantMode('idle');
   }
 });
@@ -1069,11 +1088,17 @@ bind('speak-last', 'click', () => {
 function updateVoiceButton() {
   const button = $('mic-button');
   if (!button) return;
-  setText('mic-button', voiceSessionActive ? 'STOP' : 'MIC');
-  button.setAttribute('aria-pressed', String(voiceSessionActive));
-  button.setAttribute('aria-label', voiceSessionActive ? 'Stop voice conversation' : 'Start voice conversation');
-  button.title = voiceSessionActive ? 'Stop voice conversation' : 'Start voice conversation';
-  button.disabled = chatPending && !voiceSessionActive;
+  const stoppingSpeech = speechOutputActive && !voiceSessionActive;
+  const stopping = voiceSessionActive || stoppingSpeech;
+  setText('mic-button', stopping ? 'STOP' : 'MIC');
+  button.setAttribute('aria-pressed', String(stopping));
+  button.setAttribute('aria-label', voiceSessionActive
+    ? 'Stop voice conversation'
+    : stoppingSpeech ? 'Stop speech playback' : 'Start voice conversation');
+  button.title = voiceSessionActive
+    ? 'Stop voice conversation'
+    : stoppingSpeech ? 'Stop speech playback' : 'Start voice conversation';
+  button.disabled = chatPending && !voiceSessionActive && !speechOutputActive;
 }
 
 function scheduleVoiceRestart(delay = 350) {
@@ -1088,6 +1113,7 @@ function scheduleVoiceRestart(delay = 350) {
 function stopVoiceSession() {
   voiceSessionActive = false;
   voiceInputPending = false;
+  cancelSpeechPlayback();
   if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
   voiceRestartTimer = null;
   const activeRecognition = recognition;
@@ -1188,6 +1214,12 @@ bind('mic-button', 'click', () => {
     stopVoiceSession();
     return;
   }
+  if (speechOutputActive) {
+    cancelSpeechPlayback();
+    setAssistantMode('responding', 'VOICE OUTPUT STOPPED');
+    returnToIdle(1_000);
+    return;
+  }
 
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
@@ -1197,15 +1229,7 @@ bind('mic-button', 'click', () => {
 
   try {
     // Prime the audio output and stop any previous reply before opening the mic.
-    speechGeneration += 1;
-    speechRequestController?.abort();
-    speechRequestController = null;
-    if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} }
-    if (currentSpeechElement) { currentSpeechElement.pause(); currentSpeechElement.removeAttribute('src'); currentSpeechElement.load?.(); currentSpeechElement = null; }
-    if (currentSpeechUrl) URL.revokeObjectURL(currentSpeechUrl);
-    currentSpeechSource = null;
-    currentSpeechUrl = '';
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    cancelSpeechPlayback();
 
     voiceSessionActive = true;
     updateVoiceButton();
