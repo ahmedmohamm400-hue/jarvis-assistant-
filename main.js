@@ -126,7 +126,7 @@ let currentSpeechElement = null;
 let currentSpeechUrl = '';
 let recognition = null;
 let interruptionRecognition = null;
-let interruptionRestartTimer = null;
+let interruptionStartTimer = null;
 let voiceInputPending = false;
 let voiceSessionActive = false;
 let voiceRestartTimer = null;
@@ -442,13 +442,21 @@ function speechText(message) {
 }
 
 function stopSpeechInterruptionListener() {
-  if (interruptionRestartTimer !== null) window.clearTimeout(interruptionRestartTimer);
-  interruptionRestartTimer = null;
+  if (interruptionStartTimer !== null) window.clearTimeout(interruptionStartTimer);
+  interruptionStartTimer = null;
   const activeRecognition = interruptionRecognition;
   interruptionRecognition = null;
   if (activeRecognition) {
     try { activeRecognition.stop(); } catch (error) { console.warn('Speech interruption listener could not stop.', error); }
   }
+}
+
+function scheduleSpeechInterruptionListener(delay = 250) {
+  if (interruptionStartTimer !== null) return;
+  interruptionStartTimer = window.setTimeout(() => {
+    interruptionStartTimer = null;
+    startSpeechInterruptionListener();
+  }, delay);
 }
 
 function startSpeechInterruptionListener() {
@@ -485,10 +493,7 @@ function startSpeechInterruptionListener() {
       if (interruptionRecognition !== activeRecognition) return;
       interruptionRecognition = null;
       if (!speechOutputActive || !voiceSessionActive) return;
-      interruptionRestartTimer = window.setTimeout(() => {
-        interruptionRestartTimer = null;
-        startSpeechInterruptionListener();
-      }, 250);
+      scheduleSpeechInterruptionListener();
     };
     activeRecognition.start();
   } catch (error) {
@@ -520,11 +525,11 @@ async function speak(message) {
   const activityGeneration = ++speechActivityGeneration;
   speechOutputActive = true;
   updateVoiceButton();
-  startSpeechInterruptionListener();
   try {
     return await playSpeech(spoken);
   } finally {
     if (activityGeneration === speechActivityGeneration) {
+      stopSpeechInterruptionListener();
       speechOutputActive = false;
       speechRequestController = null;
       updateVoiceButton();
@@ -574,6 +579,7 @@ async function playSpeech(spoken) {
           };
           source.start(0);
           setAssistantMode('speaking');
+          scheduleSpeechInterruptionListener();
         });
         return await playback;
       }
@@ -589,7 +595,11 @@ async function playSpeech(spoken) {
       const audio = new Audio(currentSpeechUrl);
       currentSpeechElement = audio;
       audio.preload = 'auto';
-      audio.onplay = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
+      audio.onplay = () => {
+        if (generation !== speechGeneration) return;
+        setAssistantMode('speaking');
+        scheduleSpeechInterruptionListener();
+      };
       const playback = new Promise((resolve) => {
         let settled = false;
         const finish = (played) => {
@@ -639,7 +649,11 @@ async function playSpeech(spoken) {
       || voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
       || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
     if (preferredVoice) utterance.voice = preferredVoice;
-    utterance.onstart = () => { if (generation === speechGeneration) setAssistantMode('speaking'); };
+    utterance.onstart = () => {
+      if (generation !== speechGeneration) return;
+      setAssistantMode('speaking');
+      scheduleSpeechInterruptionListener();
+    };
     return await new Promise((resolve) => {
       utterance.onend = () => {
         const isCurrent = generation === speechGeneration;
@@ -1732,6 +1746,47 @@ const mobileMenuToggle = $('mobile-menu-toggle');
 const mobileNavBackdrop = $('mobile-nav-backdrop');
 const sidebar = $('sidebar');
 const mainArea = document.querySelector('.main-area');
+const mobileViewSections = [...mainArea.querySelectorAll(':scope > section, :scope > footer')];
+const mobileWorkspaceModules = [...mainArea.querySelectorAll('.workspace-grid > .module')];
+const mobileContentHeading = mainArea.querySelector('.content-section > .section-title');
+const mobileCommandPanel = mainArea.querySelector('.command-panel');
+const mobileSystemPanel = $('system-panel');
+const mobileNavLinks = [...sidebar.querySelectorAll('.side-nav a[href^="#"]')];
+function setMobileView(targetId) {
+  const isCompact = window.innerWidth <= 760;
+  if (!isCompact) {
+    document.body.removeAttribute('data-mobile-view');
+    mobileViewSections.forEach((section) => { section.hidden = false; });
+    mobileWorkspaceModules.forEach((module) => { module.hidden = false; });
+    mobileContentHeading.hidden = false;
+    mobileCommandPanel.hidden = false;
+    mobileSystemPanel.hidden = false;
+    mobileNavLinks.forEach((link) => link.removeAttribute('aria-current'));
+    return;
+  }
+
+  const target = $(targetId);
+  if (!target || !mainArea.contains(target)) return;
+  const targetSection = target.closest('section');
+  const selectedModule = target.closest('.workspace-grid > .module');
+  const isHome = targetId === 'command-centre';
+  const isOverview = targetId === 'system-panel';
+  document.body.dataset.mobileView = targetId;
+  mobileViewSections.forEach((section) => {
+    const showHome = (isHome || isOverview) && (section.id === 'command-centre' || section.classList.contains('hero-grid'));
+    section.hidden = !(showHome || section === targetSection);
+  });
+  mobileWorkspaceModules.forEach((module) => { module.hidden = module !== selectedModule; });
+  mobileContentHeading.hidden = Boolean(selectedModule);
+  mobileCommandPanel.hidden = isOverview;
+  mobileSystemPanel.hidden = !isOverview;
+  mobileNavLinks.forEach((link) => {
+    const selected = link.hash === `#${targetId}`;
+    link.classList.toggle('active', selected);
+    if (selected) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+}
 function setMobileNavigation(open, restoreFocus = true) {
   const isMobile = window.innerWidth <= 980;
   const wasOpen = sidebar?.classList.contains('is-open') === true;
@@ -1755,12 +1810,22 @@ bind('mobile-menu-toggle', 'click', () => setMobileNavigation(!sidebar?.classLis
 bind('mobile-nav-backdrop', 'click', () => setMobileNavigation(false));
 document.querySelectorAll('.sidebar .nav-link').forEach((link) => link.addEventListener('click', () => {
   const target = link.hash ? document.querySelector(link.hash) : null;
+  if (target) setMobileView(link.hash.slice(1));
   setMobileNavigation(false, false);
   if (target && window.innerWidth <= 980) {
     target.setAttribute('tabindex', '-1');
     window.requestAnimationFrame(() => target.focus({ preventScroll: true }));
   }
 }));
+sidebar.querySelector('.brand')?.addEventListener('click', () => {
+  setMobileView('command-centre');
+  setMobileNavigation(false, false);
+  if (window.innerWidth <= 760) {
+    const home = $('command-centre');
+    home?.setAttribute('tabindex', '-1');
+    window.requestAnimationFrame(() => home?.focus({ preventScroll: true }));
+  }
+});
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && sidebar?.classList.contains('is-open')) {
     event.preventDefault();
@@ -1786,17 +1851,20 @@ document.addEventListener('keydown', (event) => {
   }
 });
 window.addEventListener('resize', () => {
+  setMobileView(document.body.dataset.mobileView || 'command-centre');
   const focusInSidebar = sidebar?.contains(document.activeElement) === true;
   setMobileNavigation(false, false);
   if (window.innerWidth <= 980 && focusInSidebar) mobileMenuToggle?.focus({ preventScroll: true });
 });
 setMobileNavigation(false);
+setMobileView('command-centre');
 
 /* Keep sidebar state aligned with the section currently in view. */
 if ('IntersectionObserver' in window) {
   const navLinks = [...document.querySelectorAll('.side-nav a[href^="#"]')];
   const targets = navLinks.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
   const observer = new IntersectionObserver((entries) => {
+    if (window.innerWidth <= 760) return;
     const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
     if (!visible) return;
     navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${visible.target.id}`));

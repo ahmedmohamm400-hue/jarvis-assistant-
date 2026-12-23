@@ -64,7 +64,7 @@ test("voice mode stays active and resumes listening after spoken replies", () =>
   assert.match(js, /void talk\(transcript\)\.finally\(\(\) => scheduleVoiceRestart\(450\)\)/);
   assert.match(js, /if \(voiceSessionActive\) await respond\(finalReply, \{ sources: data\.sources \}\)/);
   assert.match(js, /button\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
-  assert.match(html, /Say “stop” while J\.A\.R\.V\.I\.S\. is speaking/);
+  assert.match(html, /Say “stop” during a reply to interrupt and continue/);
 });
 
 
@@ -89,19 +89,35 @@ test("active voice conversations listen for stop commands during speech playback
   assert.match(js, /function startSpeechInterruptionListener\(\)/);
   assert.match(js, /startSpeechInterruptionListener\(\);/);
   assert.match(js, /if \(!isStopSpeechCommand\(transcript\)\) return;/);
-  assert.match(js, /interruptionRestartTimer = window\.setTimeout/);
+  assert.match(js, /scheduleSpeechInterruptionListener\(\)/);
 });
 
-test("mobile workspace panels remain visible and the navigation drawer supports keyboard access", () => {
+test("voice interruption monitoring starts after audio playback begins", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const speakFunction = js.slice(js.indexOf("async function speak("), js.indexOf("async function playSpeech("));
+  assert.doesNotMatch(speakFunction, /startSpeechInterruptionListener/);
+  assert.match(js, /source\.start\(0\);\s+setAssistantMode\('speaking'\);\s+scheduleSpeechInterruptionListener\(\)/);
+});
+
+test("mobile navigation opens one selected panel instead of a long scrolling dashboard", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /\.system-panel,\s*\.quick-start-section,\s*\.content-section,\s*\.library-section,\s*\.integration-section,\s*\.data-tools,\s*\.footer\s*\{\s*display:none !important/);
-  assert.match(css, /\.main-area \{ min-height:100dvh/);
+  assert.match(js, /function setMobileView\(targetId\)/);
+  assert.match(js, /section\.hidden = !\(showHome \|\| section === targetSection\)/);
+  assert.match(js, /module\.hidden = module !== selectedModule/);
+  assert.match(html, /href="#quick-start"/);
+  assert.match(html, /href="#journal-module"/);
+  assert.match(html, /href="#habits-module"/);
+  assert.match(css, /html, body \{[^}]*overflow:hidden/);
+  assert.match(css, /\.main-area > section:not\(\[hidden\]\)[^{]*\{[^}]*overflow-y:auto/);
+  assert.match(css, /\[hidden\]\{display:none!important\}/);
   assert.match(js, /sidebar\?\.toggleAttribute\('inert'/);
   assert.match(js, /mainArea\?\.toggleAttribute\('inert'/);
   assert.match(js, /element\.getClientRects\(\)\.length > 0/);
   assert.match(js, /event\.key === 'Tab' && sidebar\?\.classList\.contains\('is-open'\)/);
   assert.match(html, /<nav class="side-nav" aria-label="Workspace">/);
+  assert.match(html, /href="#system-panel"/);
+  assert.match(html, /href="#data-tools"/);
 });
 
 test("core dashboard renders task, finance, reminder and clock state", () => {
