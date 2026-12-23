@@ -113,9 +113,6 @@ let conversationHistory = cleanConversationHistory(storage.get('conversationHist
 let sessionTokenUsage = 0;
 const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
 let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
-let browserVoiceURI = storage.get('browserVoiceURI', '');
-const savedSpeechRate = Number(storage.get('speechRate', 0.94));
-let speechRate = Number.isFinite(savedSpeechRate) ? Math.min(1.2, Math.max(0.8, savedSpeechRate)) : 0.94;
 let speechGeneration = 0;
 let speechRequestController = null;
 let speechActivityGeneration = 0;
@@ -603,8 +600,10 @@ async function playSpeech(spoken) {
     if (!audioBlob.size || !audioBlob.type.startsWith('audio/')) throw new Error('Speech service returned invalid audio.');
   } catch (error) {
     if (generation !== speechGeneration || error?.name === 'AbortError') return false;
-    console.warn('J.A.R.V.I.S. premium speech request failed; using browser speech.', error);
-    showToast('ElevenLabs voice is unavailable. Using browser speech instead.');
+    console.warn('J.A.R.V.I.S. ElevenLabs speech request failed.', error);
+    setAssistantMode('error', 'ELEVENLABS VOICE UNAVAILABLE');
+    showToast('ElevenLabs voice is unavailable. Check your API key and voice ID.', 'error');
+    return false;
   }
 
   if (audioBlob && generation === speechGeneration && voiceSessionActive) {
@@ -650,43 +649,9 @@ async function playSpeech(spoken) {
     if (generation !== speechGeneration) return false;
   }
 
-  // Final choice: the operating system's speech engine.
-  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-    setText('assistant-activity', 'VOICE OUTPUT IS NOT SUPPORTED BY THIS BROWSER');
-    return false;
-  }
-  try {
-    const utterance = new SpeechSynthesisUtterance(spoken);
-    utterance.lang = voiceLanguage; utterance.rate = speechRate; utterance.pitch = 0.92;
-    const voices = window.speechSynthesis.getVoices();
-    const languagePrefix = voiceLanguage.split('-')[0].toLowerCase();
-    const preferredVoice = voices.find((voice) => voice.voiceURI === browserVoiceURI)
-      || voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
-      || voices.find((voice) => voice.lang.toLowerCase().startsWith(`${languagePrefix}-`));
-    if (preferredVoice) utterance.voice = preferredVoice;
-    utterance.onstart = () => {
-      if (generation !== speechGeneration) return;
-      setAssistantMode('speaking');
-      scheduleSpeechInterruptionListener();
-    };
-    return await new Promise((resolve) => {
-      utterance.onend = () => {
-        const isCurrent = generation === speechGeneration;
-        if (isCurrent) setAssistantMode('idle');
-        resolve(isCurrent);
-      };
-      utterance.onerror = () => {
-        const isCurrent = generation === speechGeneration;
-        if (isCurrent) setAssistantMode('idle');
-        resolve(false);
-      };
-      window.speechSynthesis.speak(utterance);
-    });
-  } catch (error) {
-    console.warn('J.A.R.V.I.S. browser speech fallback failed.', error);
-    setAssistantMode('responding', 'VOICE OUTPUT COULD NOT START');
-    return false;
-  }
+  setAssistantMode('error', 'ELEVENLABS AUDIO COULD NOT BE PLAYED');
+  showToast('ElevenLabs audio could not be played. Check your device audio output.', 'error');
+  return false;
 }
 
 
@@ -1099,42 +1064,6 @@ bind('briefing-button', 'click', () => {
     returnToIdle(1_400);
   }
 });
-
-function renderBrowserVoices() {
-  const select = $('browser-voice');
-  if (!select || !('speechSynthesis' in window)) return;
-  const current = browserVoiceURI;
-  const voices = window.speechSynthesis.getVoices();
-  select.replaceChildren();
-  const automatic = document.createElement('option'); automatic.value = ''; automatic.textContent = 'Automatic for selected language'; select.append(automatic);
-  voices.forEach((voice) => {
-    const option = document.createElement('option'); option.value = voice.voiceURI;
-    option.textContent = `${voice.name} · ${voice.lang}`; select.append(option);
-  });
-  select.value = voices.some((voice) => voice.voiceURI === current) ? current : '';
-}
-
-const browserVoiceSelect = $('browser-voice');
-if (browserVoiceSelect) {
-  renderBrowserVoices();
-  if ('speechSynthesis' in window) window.speechSynthesis.addEventListener?.('voiceschanged', renderBrowserVoices);
-  browserVoiceSelect.addEventListener('change', () => {
-    browserVoiceURI = browserVoiceSelect.value;
-    storage.set('browserVoiceURI', browserVoiceURI);
-  });
-}
-const speechRateControl = $('speech-rate');
-if (speechRateControl) {
-  speechRateControl.value = String(speechRate);
-  setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
-  speechRateControl.addEventListener('input', () => {
-    const next = Number(speechRateControl.value);
-    if (!Number.isFinite(next)) return;
-    speechRate = Math.min(1.2, Math.max(0.8, next));
-    storage.set('speechRate', speechRate);
-    setText('speech-rate-value', `${speechRate.toFixed(2)}×`);
-  });
-}
 
 const voiceLanguageSelect = $('voice-language');
 if (voiceLanguageSelect) {

@@ -99,10 +99,12 @@ test("voice interruption monitoring starts after audio playback begins", () => {
   assert.match(js, /source\.start\(0\);\s+setAssistantMode\('speaking'\);\s+scheduleSpeechInterruptionListener\(\)/);
 });
 
-test("voice conversations prefer native MP3 playback and report ElevenLabs fallback", () => {
+test("voice conversations use ElevenLabs MP3 without falling back to browser speech", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /if \(audioBlob && generation === speechGeneration && voiceSessionActive\) \{\s+if \(await playSpeechMedia\(audioBlob, generation\)\) return true/);
-  assert.match(js, /ElevenLabs voice is unavailable\. Using browser speech instead\./);
+  assert.match(js, /ElevenLabs voice is unavailable\. Check your API key and voice ID\./);
+  assert.doesNotMatch(js, /SpeechSynthesisUtterance|speechSynthesis\.speak/);
+  assert.doesNotMatch(html, /id="browser-voice"|id="speech-rate"/);
 });
 
 test("mobile navigation opens one selected panel instead of a long scrolling dashboard", () => {
@@ -175,7 +177,7 @@ test('chat context, memory controls and voice feedback are exposed accessibly', 
 });
 
 
-test('browser voice and speaking rate controls are available', () => {
-  assert.match(html, /id="browser-voice"/);
-  assert.match(html, /id="speech-rate"/);
+test('ElevenLabs is identified as the spoken reply provider', () => {
+  assert.match(html, /ELEVENLABS/);
+  assert.match(html, /Voice input language/);
 });

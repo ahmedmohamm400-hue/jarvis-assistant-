@@ -7,7 +7,7 @@ A responsive, local-first personal assistant dashboard deployed on Cloudflare Pa
 - A responsive command-centre layout with an animated J.A.R.V.I.S. orb, accessible controls, reduced-motion support and dark/light appearance.
 - Groq-backed assistant chat with bounded session context and server-side request validation.
 - Live web research through Parallel, returning HTTPS source links.
-- Browser speech input and automatic spoken replies where supported.
+- Browser speech input and ElevenLabs spoken replies.
 - 100 searchable, categorised assistant command presets across planning, work, career, research, writing, learning, money, personal organisation, creative work and digital workflows.
 - Local tasks and priorities, finance tracking, saved memories and reminders. The memory vault supports categories, search, editing, pinning, duplicate prevention and relevance-ranked recall while keeping saved memories in this browser.
 - Focus timer with 25/50/90-minute presets and daily session history.
@@ -34,7 +34,7 @@ Set these as Cloudflare Pages production secrets, not frontend variables:
 
 - `GROQ_API_KEY` — assistant responses. GitHub Copilot subscriptions are not runtime API credentials; J.A.R.V.I.S. requires a Groq API key.
 - `PARALLEL_API_KEY` — live web research.
-- `ELEVENLABS_API_KEY` — optional premium speech; browser speech remains the fallback.
+- `ELEVENLABS_API_KEY` — required for spoken replies; the app reports an error instead of switching to a browser voice when ElevenLabs is unavailable.
 
 Set `ELEVENLABS_VOICE_ID` as an optional Cloudflare Pages production variable to use a voice from your ElevenLabs account. When omitted, the app uses its default ElevenLabs voice.
 
