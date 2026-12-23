@@ -32,4 +32,4 @@ Do not put passwords, API keys, personal records or other secrets in an improvem
 - The current implementation is disabled until all required secrets and bindings are configured. Missing configuration returns HTTP 503; no workflow is dispatched.
 - A person reviews and merges. Production deploys only by manual workflow run.
 - The workflow does not modify its own workflow, security/authentication code, backend API handlers, package manifests or lockfile.
-- Cloudflare API list/rollback endpoints are documented at https://developers.cloudflare.com/pages/configuration/api/ and https://developers.cloudflare.com/api/pages/deployments/methods/rollback/.
+- Production deploys stay off while the live site is meant to remain offline. Do not re-enable the Cloudflare deploy workflow as part of self-improvement.

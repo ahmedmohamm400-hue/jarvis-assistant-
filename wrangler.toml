@@ -1,0 +1,22 @@
+# Cloudflare Pages configuration for J.A.R.V.I.S.
+# Stay on the free plan. Do not add a payment method.
+#
+# Workers AI is the last chat fallback after Groq and Gemini.
+# Binding name must be AI. Enable it on the free plan in either:
+#   1. this file, or
+#   2. Pages project → Settings → Bindings → Add → Workers AI → variable name AI
+#
+# Keep the existing D1 binding JARVIS_DB. If this file becomes the Pages
+# source of truth, add the existing D1 database_id before the next deploy
+# so the rate-limit database is not dropped:
+# [[d1_databases]]
+# binding = "JARVIS_DB"
+# database_name = "<existing D1 database name>"
+# database_id = "<existing D1 database id>"
+
+name = "jarvis-assistant"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-12-23"
+
+[ai]
+binding = "AI"

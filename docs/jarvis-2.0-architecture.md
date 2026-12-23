@@ -3,10 +3,10 @@
 ## Existing system (inspected 22 December 2026)
 
 - Vite frontend: `index.html`, `main.js`, `style.css`, `commands.js`, `voice-utils.js`.
-- Cloudflare Pages Functions: `functions/api/chat.js` and `functions/api/tts.js`.
-- AI: Groq `openai/gpt-oss-120b`; live research: Parallel; speech: ElevenLabs.
+- Cloudflare Pages Functions: `functions/api/chat.js`.
+- AI: Groq `openai/gpt-oss-120b`, then Gemini free tier, then Workers AI; live research: Parallel then Tavily; speech: browser `speechSynthesis`.
 - The current UI stores notes, tasks, finance, reminders and memories in browser `localStorage`; `conversationHistory` is an in-memory array and resets on page reload.
-- The deployed app has no authenticated user session. Origin checks are not an authentication boundary and do not rate-limit automated clients.
+- Chat requires the existing `JARVIS_LOGIN_PASSWORD` secret. Origin checks alone are not an authentication boundary. The D1 rate limiter fails closed if `JARVIS_DB` is missing or unavailable.
 
 ## Target architecture
 
@@ -20,7 +20,7 @@
 
 ## Bindings and secrets
 
-Planned Pages bindings: `JARVIS_DB` (D1), `AI` (Workers AI), `JARVIS_MEMORY_INDEX` (Vectorize), and later `DOCUMENTS` (R2). Secrets: `GROQ_API_KEY`, `PARALLEL_API_KEY`, `ELEVENLABS_API_KEY`, `JARVIS_LOGIN_PASSWORD` and `JARVIS_SESSION_SECRET`. Keep all of them in Cloudflare Pages production secrets.
+Pages bindings: `JARVIS_DB` (D1) and `AI` (Workers AI). Later options remain `JARVIS_MEMORY_INDEX` (Vectorize) and `DOCUMENTS` (R2). Secrets: `GROQ_API_KEY`, `GEMINI_API_KEY`, `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `JARVIS_LOGIN_PASSWORD` and `JARVIS_SESSION_SECRET`. Keep all of them in Cloudflare Pages secrets.
 
 The app must continue in its current local-first mode until the database, bindings and authentication secrets are verified. Do not expose a half-configured memory API.
 

@@ -9,6 +9,20 @@ export function getSpeechTranscript(results) {
   return segments.join(' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Prefer a clear English voice, especially British English, when the browser offers one. */
+export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
+  const list = Array.isArray(voices) ? voices.filter((voice) => voice && typeof voice === 'object') : [];
+  if (!list.length) return null;
+  const preferred = String(preferredLang || 'en-GB');
+  const exact = list.find((voice) => voice.lang === preferred);
+  if (exact) return exact;
+  const preferredPrefix = preferred.slice(0, 2).toLowerCase();
+  const sameLanguage = list.find((voice) => String(voice.lang || '').toLowerCase().startsWith(`${preferredPrefix}-`)
+    || String(voice.lang || '').toLowerCase() === preferredPrefix);
+  if (sameLanguage) return sameLanguage;
+  return list.find((voice) => String(voice.lang || '').toLowerCase().startsWith('en')) || null;
+}
+
 export function isStopSpeechCommand(transcript) {
   const normalized = String(transcript ?? '')
     .toLocaleLowerCase()

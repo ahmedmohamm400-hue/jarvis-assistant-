@@ -2,7 +2,7 @@
 
 ## Supported deployment
 
-The actively maintained deployment is Cloudflare Pages. Pushes to `main` run verification and deploy to Production. Run the Cloudflare Pages workflow manually on another branch to deploy a Preview. The workflow fails unless the required Cloudflare credentials are configured.
+The maintained target is Cloudflare Pages. The live site is currently intended to stay offline. The GitHub deploy workflow is disabled and should stay disabled unless the owner chooses to publish again. Pull requests run verification only.
 
 ## Reporting a vulnerability
 
@@ -11,3 +11,5 @@ Please do not report exploitable vulnerabilities in public issues or discussions
 ## Secret handling
 
 Provider credentials belong in Cloudflare Pages secrets or GitHub Actions secrets. Never commit secrets, local `.env` files, production exports, personal backups, or session data. Rotate any credential that is accidentally exposed.
+
+Chat requires the existing `JARVIS_LOGIN_PASSWORD` secret. The rate limiter fails closed if the `JARVIS_DB` D1 binding is missing or unavailable.
