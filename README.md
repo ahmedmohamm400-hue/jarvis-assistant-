@@ -9,7 +9,7 @@ A responsive, local-first personal assistant dashboard deployed on Cloudflare Pa
 - Live web research through Parallel, returning HTTPS source links.
 - Browser speech input and automatic spoken replies where supported.
 - 100 searchable, categorised assistant command presets across planning, work, career, research, writing, learning, money, personal organisation, creative work and digital workflows.
-- Local tasks and priorities, finance tracking, saved memories and reminders.
+- Local tasks and priorities, finance tracking, saved memories and reminders. The memory vault supports categories, search, editing, pinning, duplicate prevention and relevance-ranked recall while keeping saved memories in this browser.
 - Focus timer with 25/50/90-minute presets and daily session history.
 - Quick notes with pinning, goal milestones, daily habit check-ins and streaks, and a daily journal.
 - Daily briefing based on local tasks, reminders and recorded finances.

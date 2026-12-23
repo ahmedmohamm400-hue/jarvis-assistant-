@@ -42,11 +42,20 @@ async function searchWeb(message) {
       error.statusCode = 502;
       throw error;
     }
-    const results = Array.isArray(data.results) ? data.results.slice(0, 6).map(item => ({
-      title: String(item.title || "Untitled source").slice(0, 240),
-      url: typeof item.url === "string" ? item.url : "",
-      excerpt: (Array.isArray(item.excerpts) ? item.excerpts : []).map(part => typeof part === "string" ? part : String(part?.text || part?.content || "")).join("\n").slice(0, 3200)
-    })).filter(item => item.url.startsWith("https://") || item.url.startsWith("http://")) : [];
+    const results = Array.isArray(data.results) ? data.results.slice(0, 6).flatMap(item => {
+      let url = "";
+      try {
+        const parsed = new URL(String(item?.url || ""));
+        if (parsed.protocol === "https:" && !parsed.username && !parsed.password) url = parsed.href;
+      } catch { return []; }
+      return [{
+        title: String(item?.title || "Untitled source").slice(0, 240),
+        url,
+        excerpt: (Array.isArray(item?.excerpts) ? item.excerpts : [])
+          .map(part => typeof part === "string" ? part : String(part?.text || part?.content || ""))
+          .join("\n").slice(0, 3200)
+      }];
+    }) : [];
     if (!results.length) {
       const error = new Error("The web search returned no usable sources. Please try a more specific query.");
       error.statusCode = 502;
