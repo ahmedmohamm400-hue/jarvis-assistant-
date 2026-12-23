@@ -14,13 +14,13 @@
 </head>
 <body data-theme="dark">
   <div class="app-shell" id="home">
-    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
       <a class="brand" href="#home" aria-label="JARVIS home">
         <span class="brand-mark">J</span>
         <span class="brand-copy"><b>J.A.R.V.I.S.</b><small>PERSONAL INTELLIGENCE</small></span>
       </a>
       <div class="sidebar-label">WORKSPACE</div>
-      <nav class="side-nav">
+      <nav class="side-nav" aria-label="Workspace">
         <a class="nav-link active" href="#command-centre"><span class="nav-symbol">⌂</span>Command centre</a>
         <a class="nav-link" href="#tasks-module"><span class="nav-symbol">✓</span>Tasks & priorities</a>
         <a class="nav-link" href="#focus-module"><span class="nav-symbol">◷</span>Focus studio</a>
@@ -30,7 +30,7 @@
         <a class="nav-link" href="#command-library"><span class="nav-symbol">⌘</span>Command library <span class="nav-count">100</span></a>
       </nav>
       <div class="sidebar-label">PERSONAL SYSTEM</div>
-      <nav class="side-nav">
+      <nav class="side-nav" aria-label="Personal system">
         <a class="nav-link" href="#memory-module"><span class="nav-symbol">◈</span>Memory</a>
         <a class="nav-link" href="/lab.html"><span class="nav-symbol">⌘</span>Self-improvement</a>
         <a class="nav-link" href="#calendar-module"><span class="nav-symbol">▦</span>Calendar & reminders</a>
@@ -171,7 +171,7 @@
           <article id="voice-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◖</span><div><h3>Voice assistant</h3><p>Speak commands and hear J.A.R.V.I.S. respond.</p></div></div><span class="tag device">BROWSER</span></div>
             <label class="voice-language-label" for="voice-language">Voice language</label><select id="voice-language" aria-label="Voice input and browser speech language"><option value="en-GB">English (UK)</option><option value="de-DE">Deutsch</option><option value="ar-SA">العربية</option><option value="so-SO">Soomaali</option></select><label class="voice-language-label" for="browser-voice">Browser speech voice</label><select id="browser-voice" aria-label="Browser speech voice"><option value="">Automatic for selected language</option></select><label class="voice-language-label" for="speech-rate">Browser speech rate <output id="speech-rate-value">0.94×</output></label><input id="speech-rate" type="range" min="0.8" max="1.2" step="0.02" value="0.94" aria-label="Browser speech rate"><div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button></div>
-            <p class="subtle">Tap the microphone once to start a continuous conversation. J.A.R.V.I.S. will listen again after each spoken reply. Tap STOP to end the session. Browser and device permissions apply.</p>
+            <p class="subtle">Tap the microphone to start a conversation. Say “stop” while J.A.R.V.I.S. is speaking, or tap STOP. Listening resumes so you can continue. Browser and device permissions apply.</p>
           </article>
         </div>
       </section>

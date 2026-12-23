@@ -1,5 +1,5 @@
 import { commandPrompts } from './commands.js';
-import { getSpeechTranscript } from './voice-utils.js';
+import { getSpeechTranscript, isStopSpeechCommand } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
 
@@ -125,6 +125,8 @@ let currentSpeechSource = null;
 let currentSpeechElement = null;
 let currentSpeechUrl = '';
 let recognition = null;
+let interruptionRecognition = null;
+let interruptionRestartTimer = null;
 let voiceInputPending = false;
 let voiceSessionActive = false;
 let voiceRestartTimer = null;
@@ -439,10 +441,68 @@ function speechText(message) {
     .slice(0, 3_500);
 }
 
+function stopSpeechInterruptionListener() {
+  if (interruptionRestartTimer !== null) window.clearTimeout(interruptionRestartTimer);
+  interruptionRestartTimer = null;
+  const activeRecognition = interruptionRecognition;
+  interruptionRecognition = null;
+  if (activeRecognition) {
+    try { activeRecognition.stop(); } catch (error) { console.warn('Speech interruption listener could not stop.', error); }
+  }
+}
+
+function startSpeechInterruptionListener() {
+  if (!speechOutputActive || !voiceSessionActive || recognition || interruptionRecognition) return;
+  const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognitionAPI) {
+    setText('voice-transcript', 'VOICE INTERRUPT UNAVAILABLE · TAP STOP');
+    return;
+  }
+
+  try {
+    const activeRecognition = new SpeechRecognitionAPI();
+    interruptionRecognition = activeRecognition;
+    activeRecognition.lang = voiceLanguage;
+    activeRecognition.continuous = false;
+    activeRecognition.interimResults = true;
+    activeRecognition.maxAlternatives = 1;
+    activeRecognition.onresult = (event) => {
+      if (interruptionRecognition !== activeRecognition || !speechOutputActive) return;
+      const transcript = getSpeechTranscript(event.results);
+      if (!isStopSpeechCommand(transcript)) return;
+      setText('voice-transcript', 'VOICE COMMAND · STOPPING SPEECH');
+      cancelSpeechPlayback();
+      setAssistantMode('listening', 'VOICE OUTPUT STOPPED · LISTENING');
+    };
+    activeRecognition.onerror = (event) => {
+      if (interruptionRecognition !== activeRecognition) return;
+      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(event.error)) {
+        setText('voice-transcript', 'VOICE INTERRUPT UNAVAILABLE · TAP STOP');
+        interruptionRecognition = null;
+      }
+    };
+    activeRecognition.onend = () => {
+      if (interruptionRecognition !== activeRecognition) return;
+      interruptionRecognition = null;
+      if (!speechOutputActive || !voiceSessionActive) return;
+      interruptionRestartTimer = window.setTimeout(() => {
+        interruptionRestartTimer = null;
+        startSpeechInterruptionListener();
+      }, 250);
+    };
+    activeRecognition.start();
+  } catch (error) {
+    interruptionRecognition = null;
+    console.warn('J.A.R.V.I.S. could not listen for speech interruptions.', error);
+    setText('voice-transcript', 'VOICE INTERRUPT UNAVAILABLE · TAP STOP');
+  }
+}
+
 function cancelSpeechPlayback() {
   speechGeneration += 1;
   speechActivityGeneration += 1;
   speechOutputActive = false;
+  stopSpeechInterruptionListener();
   speechRequestController?.abort();
   speechRequestController = null;
   if (currentSpeechSource) { try { currentSpeechSource.stop(); } catch {} currentSpeechSource = null; }
@@ -460,6 +520,7 @@ async function speak(message) {
   const activityGeneration = ++speechActivityGeneration;
   speechOutputActive = true;
   updateVoiceButton();
+  startSpeechInterruptionListener();
   try {
     return await playSpeech(spoken);
   } finally {
@@ -1349,8 +1410,7 @@ window.addEventListener('pagehide', () => {
     recognition = null;
     activeRecognition.stop();
   }
-  speechGeneration += 1;
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  cancelSpeechPlayback();
 });
 
 const voiceToggle = $('voice-toggle');
@@ -1671,26 +1731,66 @@ document.addEventListener('keydown', (event) => {
 const mobileMenuToggle = $('mobile-menu-toggle');
 const mobileNavBackdrop = $('mobile-nav-backdrop');
 const sidebar = $('sidebar');
-function setMobileNavigation(open) {
-  const shouldOpen = Boolean(open);
+const mainArea = document.querySelector('.main-area');
+function setMobileNavigation(open, restoreFocus = true) {
+  const isMobile = window.innerWidth <= 980;
+  const wasOpen = sidebar?.classList.contains('is-open') === true;
+  const shouldOpen = Boolean(open) && isMobile;
   sidebar?.classList.toggle('is-open', shouldOpen);
   document.body.classList.toggle('nav-open', shouldOpen);
+  sidebar?.toggleAttribute('inert', isMobile && !shouldOpen);
+  mainArea?.toggleAttribute('inert', isMobile && shouldOpen);
   if (mobileNavBackdrop) mobileNavBackdrop.hidden = !shouldOpen;
   if (mobileMenuToggle) {
     mobileMenuToggle.setAttribute('aria-expanded', String(shouldOpen));
     mobileMenuToggle.setAttribute('aria-label', shouldOpen ? 'Close navigation' : 'Open navigation');
   }
+  if (shouldOpen) {
+    sidebar?.querySelector('.side-nav a')?.focus({ preventScroll: true });
+  } else if (wasOpen && restoreFocus) {
+    mobileMenuToggle?.focus({ preventScroll: true });
+  }
 }
 bind('mobile-menu-toggle', 'click', () => setMobileNavigation(!sidebar?.classList.contains('is-open')));
 bind('mobile-nav-backdrop', 'click', () => setMobileNavigation(false));
-document.querySelectorAll('.sidebar .nav-link').forEach((link) => link.addEventListener('click', () => setMobileNavigation(false)));
+document.querySelectorAll('.sidebar .nav-link').forEach((link) => link.addEventListener('click', () => {
+  const target = link.hash ? document.querySelector(link.hash) : null;
+  setMobileNavigation(false, false);
+  if (target && window.innerWidth <= 980) {
+    target.setAttribute('tabindex', '-1');
+    window.requestAnimationFrame(() => target.focus({ preventScroll: true }));
+  }
+}));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && sidebar?.classList.contains('is-open')) {
+    event.preventDefault();
     setMobileNavigation(false);
-    mobileMenuToggle?.focus({ preventScroll: true });
+    return;
+  }
+  if (event.key === 'Tab' && sidebar?.classList.contains('is-open')) {
+    const focusable = [...sidebar.querySelectorAll('a[href], button:not([disabled])')]
+      .filter((element) => element.getClientRects().length > 0);
+    if (!focusable.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && (document.activeElement === first || !sidebar.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !sidebar.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 });
-window.addEventListener('resize', () => { if (window.innerWidth > 980) setMobileNavigation(false); });
+window.addEventListener('resize', () => {
+  const focusInSidebar = sidebar?.contains(document.activeElement) === true;
+  setMobileNavigation(false, false);
+  if (window.innerWidth <= 980 && focusInSidebar) mobileMenuToggle?.focus({ preventScroll: true });
+});
+setMobileNavigation(false);
 
 /* Keep sidebar state aligned with the section currently in view. */
 if ('IntersectionObserver' in window) {

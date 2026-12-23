@@ -115,37 +115,9 @@ html[data-theme=light] body{color-scheme:light;--bg:#f1f5f8;--bg-soft:#eaf0f5;--
 @media(max-width:420px){.command-panel .orb-wrap{width:148px;height:148px}.mobile-menu-toggle{width:32px;height:32px}}
 @media(prefers-reduced-motion:reduce){#assistant-orb::before{animation:none!important}.mobile-menu-toggle span{transition:none!important}}
 
-/* iPhone command-only screen: no page scrolling; every other module lives in the drawer. */
+/* Keep every workspace section reachable on narrow screens. */
 @media (max-width: 760px) {
-  html, body { width:100%; height:100%; min-height:0; overflow:hidden; overscroll-behavior:none; }
-  body { position:fixed; inset:0; height:100dvh; min-height:0; }
-  .app-shell { display:block; width:100%; height:100dvh; min-height:0; overflow:hidden; }
-  .main-area { display:flex; flex-direction:column; width:100%; height:100dvh; min-height:0; max-height:100dvh; padding:0 12px max(8px, env(safe-area-inset-bottom)); overflow:hidden; }
-  .topbar { flex:0 0 52px; height:52px; min-height:52px; }
-  .topbar-right { gap:8px; }
-  .system-pill { display:none; }
-  .clock { font-size:10px; }
-  .welcome-row { flex:0 0 auto; min-height:86px; padding:14px 2px 12px; align-items:center; }
-  .welcome-row .eyebrow { margin-bottom:5px; font-size:7px; letter-spacing:1.55px; }
-  .welcome-row h1 { font-size:clamp(20px,5.6vw,25px); line-height:1.15; }
-  .welcome-subtitle { margin-top:5px; font-size:9px; }
-  .date-chip { max-width:116px; padding:7px; font-size:7px; line-height:1.4; }
-  .hero-grid { display:block; flex:1 1 auto; min-height:0; height:auto; overflow:hidden; }
-  .system-panel, .quick-start-section, .content-section, .library-section, .integration-section, .data-tools, .footer { display:none !important; }
-  .command-panel { display:flex; flex-direction:column; justify-content:space-between; width:100%; height:100%; min-height:0; max-height:100%; padding:13px 12px 10px; overflow:hidden; }
-  .command-panel::before { inset:6px; }
-  .panel-kicker { flex:0 0 auto; font-size:7px; letter-spacing:1.3px; }
-  .command-panel .assistant-row { flex:1 1 auto; min-height:0; padding:3px 0 7px; gap:5px; justify-content:center; overflow:hidden; }
-  .command-panel .orb-wrap { width:clamp(145px,22dvh,205px); height:clamp(145px,22dvh,205px); max-width:64vw; max-height:64vw; margin:0 auto 2px; }
-  .command-panel .assistant-copy { flex:0 1 auto; width:100%; min-height:0; }
-  .command-panel .response-shell { min-height:58px; max-height:82px; overflow:auto; padding:10px 12px; }
-  .command-panel .response { font-size:10px; line-height:1.55; }
-  .command-panel .assistant-activity { min-height:10px; margin:5px 0 0; font-size:6px; }
-  .command-panel .chat-form { flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:7px; margin-top:6px; }
-  .command-panel .chat-form input { grid-column:1 / -1; width:100%; min-height:43px; height:43px; font-size:11px; }
-  .command-panel .chat-form .send-button { grid-column:1; min-height:40px; height:40px; }
-  .command-panel .chat-form .mic-button { grid-column:2; grid-row:2; min-height:40px; height:40px; }
-  .command-panel .hero-footer { display:none; }
+  .main-area { min-height:100dvh; padding-bottom:max(22px, env(safe-area-inset-bottom)); }
   .sidebar { max-height:100dvh; overflow-y:auto; overscroll-behavior:contain; }
   body.nav-open .main-area { pointer-events:none; }
 }

@@ -63,8 +63,8 @@ test("voice mode stays active and resumes listening after spoken replies", () =>
   assert.match(js, /function startVoiceRecognition\(\)/);
   assert.match(js, /void talk\(transcript\)\.finally\(\(\) => scheduleVoiceRestart\(450\)\)/);
   assert.match(js, /if \(voiceSessionActive\) await respond\(finalReply, \{ sources: data\.sources \}\)/);
-  assert.match(js, /button\.disabled = chatPending && !voiceSessionActive/);
-  assert.match(html, /Tap the microphone once to start a continuous conversation/);
+  assert.match(js, /button\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
+  assert.match(html, /Say “stop” while J\.A\.R\.V\.I\.S\. is speaking/);
 });
 
 
@@ -82,6 +82,26 @@ test("the microphone control interrupts active speech and stays enabled while sp
   assert.match(js, /if \(speechOutputActive\) \{\s+cancelSpeechPlayback\(\)/);
   assert.match(js, /mic\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
   assert.match(js, /stoppingSpeech \? 'Stop speech playback'/);
+});
+
+test("active voice conversations listen for stop commands during speech playback", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /function startSpeechInterruptionListener\(\)/);
+  assert.match(js, /startSpeechInterruptionListener\(\);/);
+  assert.match(js, /if \(!isStopSpeechCommand\(transcript\)\) return;/);
+  assert.match(js, /interruptionRestartTimer = window\.setTimeout/);
+});
+
+test("mobile workspace panels remain visible and the navigation drawer supports keyboard access", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /\.system-panel,\s*\.quick-start-section,\s*\.content-section,\s*\.library-section,\s*\.integration-section,\s*\.data-tools,\s*\.footer\s*\{\s*display:none !important/);
+  assert.match(css, /\.main-area \{ min-height:100dvh/);
+  assert.match(js, /sidebar\?\.toggleAttribute\('inert'/);
+  assert.match(js, /mainArea\?\.toggleAttribute\('inert'/);
+  assert.match(js, /element\.getClientRects\(\)\.length > 0/);
+  assert.match(js, /event\.key === 'Tab' && sidebar\?\.classList\.contains\('is-open'\)/);
+  assert.match(html, /<nav class="side-nav" aria-label="Workspace">/);
 });
 
 test("core dashboard renders task, finance, reminder and clock state", () => {

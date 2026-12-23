@@ -8,3 +8,15 @@ export function getSpeechTranscript(results) {
   }
   return segments.join(' ').replace(/\s+/g, ' ').trim();
 }
+
+export function isStopSpeechCommand(transcript) {
+  const normalized = String(transcript ?? '')
+    .toLocaleLowerCase()
+    .replace(/[’]/g, "'")
+    .replace(/[.!?,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:(?:hey|okay|ok) )?jarvis /, '');
+
+  return /^(?:please )?(?:stop|stop talking|stop speaking|be quiet|quiet|pause|cancel|that's enough|thats enough|enough)(?: please)?$/.test(normalized);
+}
