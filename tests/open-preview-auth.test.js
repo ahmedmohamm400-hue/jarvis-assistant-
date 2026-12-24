@@ -1,5 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { isAuthRequired } from "../lib/auth.js";
 import { onRequestGet as healthGet } from "../functions/api/health.js";
 import { onRequestPost as chatPost } from "../functions/api/chat.js";
@@ -176,4 +177,18 @@ test("JARVIS_REQUIRE_AUTH restores fail-closed password checks", async () => {
     env: envWith({ requireAuth: "true", password: "" })
   });
   assert.equal(unsetPassword.status, 503);
+});
+
+test("lab recovers from a 401 by revealing the password fields and asking the user to retry", () => {
+  const labJs = readFileSync(new URL("../public/lab.js", import.meta.url), "utf8");
+  const labHtml = readFileSync(new URL("../public/lab.html", import.meta.url), "utf8");
+  assert.match(labHtml, /id="password-fields"[^>]*hidden/);
+  assert.match(labJs, /if \(response\.status === 401\)/);
+  assert.match(labJs, /labAuthRequired = true/);
+  assert.match(labJs, /passwordFields\.hidden = false/);
+  assert.match(labJs, /passwordInput\.required = true/);
+  assert.match(labJs, /passwordInput\.focus\(\)/);
+  assert.match(labJs, /Authentication failed\. Enter the master password and try again\./);
+  assert.doesNotMatch(labJs, /\.style\b/);
+  assert.doesNotMatch(labHtml, /style=/);
 });

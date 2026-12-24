@@ -83,6 +83,17 @@ $('f').addEventListener('submit', async (event) => {
       body: JSON.stringify({ request: $('request').value.trim() })
     });
     const result = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      labAuthRequired = true;
+      const passwordFields = $('password-fields');
+      const passwordInput = $('password');
+      if (passwordFields) passwordFields.hidden = false;
+      if (passwordInput) {
+        passwordInput.required = true;
+        passwordInput.focus();
+      }
+      throw new Error('Authentication failed. Enter the master password and try again.');
+    }
     if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
     $('status').textContent = 'Queued. Check the Actions tab on GitHub.';
     $('request').value = '';
