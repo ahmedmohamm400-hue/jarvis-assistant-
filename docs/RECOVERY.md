@@ -30,7 +30,7 @@ Use a new, empty destination:
 bash scripts/restore-repository.sh \
   /path/to/backup/repository.bundle \
   /path/to/new-jarvis-recovery \
-  recovery-known-good-2026-12-22
+  main
 ```
 
 The restore script verifies the bundle, clones it into a new directory, checks out the selected ref, and runs `git fsck --full`. It refuses to overwrite an existing destination. Validate the recovered project with `npm ci` and `npm run verify` before deploying it.

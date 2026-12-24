@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice } from "../voice-utils.js";
+import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice, pickPreferredVoice } from "../voice-utils.js";
 
 test("combines all speech result segments into one command", () => {
   const results = [
@@ -82,6 +82,18 @@ test("falls back to another British or English voice when preferred names are ab
     "Google UK English Male"
   );
   assert.equal(pickPreferredEnglishVoice([{ name: "US English", lang: "en-US" }], "en-GB").lang, "en-US");
+});
+
+test("selects a voice that matches the chosen non-English language", () => {
+  const voices = [
+    { name: "Daniel", lang: "en-GB" },
+    { name: "Google Deutsch", lang: "de-DE" },
+    { name: "Arabic", lang: "ar-SA" }
+  ];
+  assert.equal(pickPreferredVoice(voices, "de-DE").name, "Google Deutsch");
+  assert.equal(pickPreferredVoice(voices, "ar-SA").lang, "ar-SA");
+  assert.equal(pickPreferredVoice(voices, "en-GB").name, "Daniel");
+  assert.equal(pickPreferredVoice([{ name: "Daniel", lang: "en-GB" }], "so-SO"), null);
 });
 
 test("uses a composed speech rate and pitch rather than the browser defaults", () => {

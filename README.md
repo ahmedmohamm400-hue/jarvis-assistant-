@@ -38,15 +38,16 @@ Set these as Cloudflare Pages secrets, not frontend variables:
 - `PARALLEL_API_KEY` — first live web research provider.
 - `TAVILY_API_KEY` — optional free-tier search backup (1,000 searches a month). If this secret is missing, Tavily is skipped.
 - `JARVIS_LOGIN_PASSWORD` — required on `/api/chat`. The dashboard sends it as `Authorization: Bearer <password>`, matching the existing lab login.
+- `JARVIS_DISPATCH_TOKEN` — required Cloudflare Pages secret for `/api/self-improve`. The Function uses this token as `Authorization: Bearer <token>` when it dispatches the GitHub `self-improve.yml` workflow. Use a fine-grained token scoped to this repository with **Actions: write** only. Do not reuse `JARVIS_GITHUB_TOKEN` or put this value in frontend code.
 
 Bindings:
 
-- `JARVIS_DB` — D1 database used by the fail-closed rate limiter. If this binding is missing or D1 errors, chat requests are refused.
+- `JARVIS_DB` — D1 database used by the fail-closed rate limiter and login lockout. If this binding is missing or D1 errors, chat requests are refused. Apply `migrations/0001_memory_platform.sql` and `migrations/0002_rate_limits.sql` to the `jarvis-memory` database before deploying code that depends on the `rate_limits` table.
 - `AI` — Workers AI binding used as the last chat fallback. Documented in `wrangler.toml` as `[ai] binding = "AI"`. Enable it later on the free plan in the Pages project bindings if it is not already present.
 
 Chat uses Groq's `openai/gpt-oss-120b` model first, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. If Groq fails, is rate-limited, or is out of quota, the Function tries Gemini `gemini-3.5-flash-lite`, then Workers AI `@cf/meta/llama-3.1-8b-instruct`. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
 
-Spoken replies use the browser's built-in speech synthesis and prefer a clear English voice when one is available. They do not call a paid text-to-speech API.
+Spoken replies use the browser's built-in speech synthesis and follow the selected voice language. When English (UK) is selected, playback prefers a calm British male voice when one is available. They do not call a paid text-to-speech API.
 
 The GitHub deploy workflow `.github/workflows/deploy-cloudflare.yml` is disabled. Leave it disabled while the live site is meant to stay offline. Do not deploy this app to Cloudflare Pages, Netlify, or anywhere else until the owner chooses to bring it back.
 

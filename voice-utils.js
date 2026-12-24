@@ -61,9 +61,29 @@ function maleHintScore(voice) {
   return 0;
 }
 
+function languagePrefix(preferredLang) {
+  return String(preferredLang || 'en-GB').toLowerCase().replace(/_/g, '-').split('-')[0];
+}
+
+function matchesPreferredLanguage(voice, preferredLang) {
+  const lang = voiceLang(voice);
+  const preferred = String(preferredLang || 'en-GB').toLowerCase().replace(/_/g, '-');
+  return lang === preferred || lang.startsWith(`${preferred}-`) || lang.split('-')[0] === languagePrefix(preferred);
+}
+
 function scoreVoice(voice, preferredLang) {
+  const preferred = String(preferredLang || 'en-GB');
+  if (!preferred.toLowerCase().startsWith('en')) {
+    if (!matchesPreferredLanguage(voice, preferred)) return -1;
+    let score = 200;
+    if (voiceLang(voice) === preferred.toLowerCase().replace(/_/g, '-')) score += 50;
+    score += qualityScore(voice) * 10;
+    score += maleHintScore(voice);
+    return score;
+  }
+
   const nameRank = preferredNameRank(voice);
-  const british = isBritishVoice(voice, preferredLang);
+  const british = isBritishVoice(voice, preferred);
   const english = isEnglishVoice(voice);
   if (!english && nameRank < 0) return -1;
 
@@ -76,11 +96,11 @@ function scoreVoice(voice, preferredLang) {
 
   score += qualityScore(voice) * 10;
   score += maleHintScore(voice);
-  if (voiceLang(voice) === String(preferredLang || 'en-GB').toLowerCase()) score += 5;
+  if (voiceLang(voice) === preferred.toLowerCase()) score += 5;
   return score;
 }
 
-/** Prefer a calm British male voice, especially neural or enhanced variants of Daniel, Arthur, Oliver, George, or Ryan. */
+/** Prefer a calm British male voice when English (UK) is selected; otherwise match the chosen language. */
 export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
   const list = Array.isArray(voices) ? voices.filter((voice) => voice && typeof voice === 'object') : [];
   if (!list.length) return null;
@@ -95,6 +115,10 @@ export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
     }
   }
   return bestScore >= 0 ? best : null;
+}
+
+export function pickPreferredVoice(voices, preferredLang = 'en-GB') {
+  return pickPreferredEnglishVoice(voices, preferredLang);
 }
 
 export function isStopSpeechCommand(transcript) {

@@ -1,4 +1,4 @@
-import { isLoginPasswordValid } from "../../lib/auth.js";
+import { hashClientIp, isAuthLockedOut, isLoginPasswordValid, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 
 const MAX_BODY_BYTES = 24 * 1024;
@@ -8,9 +8,12 @@ const MAX_HISTORY_ITEMS = 8;
 const MAX_HISTORY_CHARS = 6_000;
 const MAX_COMPLETION_TOKENS = 2_048;
 const SEARCH_TIMEOUT_MS = 12_000;
+const SEARCH_PROVIDER_TIMEOUT_MS = 6_000;
 const CHAT_TIMEOUT_MS = 28_000;
+const CHAT_PROVIDER_TIMEOUT_MS = 10_000;
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const GENERIC_SERVER_ERROR = "The server could not complete the request.";
 
 const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   status,
@@ -27,6 +30,17 @@ const isResearchRequest = (message) =>
 
 function remainingMs(deadline) {
   return Math.max(0, deadline - Date.now());
+}
+
+function providerTimeoutMs(deadline, budgetMs) {
+  return Math.min(budgetMs, remainingMs(deadline));
+}
+
+function workersAiConfigured(env) {
+  if (typeof env?.AI?.run === "function") return true;
+  const accountId = typeof env?.CLOUDFLARE_ACCOUNT_ID === "string" ? env.CLOUDFLARE_ACCOUNT_ID.trim() : "";
+  const apiToken = typeof env?.CLOUDFLARE_API_TOKEN === "string" ? env.CLOUDFLARE_API_TOKEN.trim() : "";
+  return Boolean(accountId && apiToken);
 }
 
 function timeoutError(message, statusCode = 504) {
@@ -157,7 +171,7 @@ async function searchWeb(message, env) {
 
   if (env.PARALLEL_API_KEY) {
     try {
-      return await searchParallel(message, env, remainingMs(deadline));
+      return await searchParallel(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS));
     } catch (error) {
       lastError = error;
     }
@@ -165,7 +179,7 @@ async function searchWeb(message, env) {
 
   if (env.TAVILY_API_KEY) {
     try {
-      return await searchTavily(message, env, remainingMs(deadline));
+      return await searchTavily(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS));
     } catch (error) {
       lastError = error;
     }
@@ -303,15 +317,20 @@ function workersAiReply(data) {
 
 async function completeWithWorkersAi({ env, messages, timeoutMs }) {
   if (typeof env.AI?.run === "function") {
-    const result = await Promise.race([
-      env.AI.run(WORKERS_AI_MODEL, { messages, max_tokens: MAX_COMPLETION_TOKENS }),
-      new Promise((_, reject) => {
-        setTimeout(() => reject(timeoutError("The AI service took too long to respond. Please try again.")), timeoutMs);
-      })
-    ]);
-    const reply = workersAiReply(result);
-    if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
-    return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
+    let timer;
+    try {
+      const result = await Promise.race([
+        env.AI.run(WORKERS_AI_MODEL, { messages, max_tokens: MAX_COMPLETION_TOKENS }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(timeoutError("The AI service took too long to respond. Please try again.")), timeoutMs);
+        })
+      ]);
+      const reply = workersAiReply(result);
+      if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
+      return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const accountId = typeof env.CLOUDFLARE_ACCOUNT_ID === "string" ? env.CLOUDFLARE_ACCOUNT_ID.trim() : "";
@@ -352,7 +371,9 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
 
   if (env.GROQ_API_KEY) {
     try {
-      return await completeWithGroq({ env, messages, message, researching, timeoutMs: remainingMs(deadline) });
+      return await completeWithGroq({
+        env, messages, message, researching, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+      });
     } catch (error) {
       lastError = error;
     }
@@ -361,17 +382,21 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
   if (env.GEMINI_API_KEY) {
     try {
       return await completeWithGemini({
-        env, systemPrompt, history, userContent, timeoutMs: remainingMs(deadline)
+        env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
       });
     } catch (error) {
       lastError = error;
     }
   }
 
-  try {
-    return await completeWithWorkersAi({ env, messages, timeoutMs: remainingMs(deadline) });
-  } catch (error) {
-    lastError = error;
+  if (workersAiConfigured(env)) {
+    try {
+      return await completeWithWorkersAi({
+        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+      });
+    } catch (error) {
+      lastError = error;
+    }
   }
 
   if (lastError) throw lastError;
@@ -398,7 +423,25 @@ export async function onRequestPost({ request, env = {} }) {
     if (rateStatus === "limited") return json({ reply: "Too many requests. Please wait a minute." }, 429);
 
     if (!env.JARVIS_LOGIN_PASSWORD) return json({ reply: "Chat is not configured yet." }, 503);
-    if (!(await isLoginPasswordValid(request, env))) {
+
+    let ipHash;
+    try {
+      ipHash = `chat:${await hashClientIp(request)}`;
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
+      if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
+        return json({ reply: "Too many failed attempts. Try again in 15 minutes." }, 429);
+      }
+    } catch {
+      return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
+    }
+
+    const passwordValid = await isLoginPasswordValid(request, env);
+    try {
+      await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
+    } catch {
+      return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
+    }
+    if (!passwordValid) {
       return json({ reply: "Authentication failed." }, 401);
     }
 
@@ -451,7 +494,8 @@ export async function onRequestPost({ request, env = {} }) {
     });
   } catch (error) {
     const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-    const message = typeof error?.message === "string" ? error.message : "The server could not complete the request.";
+    if (status === 500) return json({ reply: GENERIC_SERVER_ERROR }, 500);
+    const message = typeof error?.message === "string" ? error.message : GENERIC_SERVER_ERROR;
     return json({ reply: message }, status);
   }
 }

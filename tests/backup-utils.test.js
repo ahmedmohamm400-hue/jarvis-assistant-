@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  BACKUP_KEYS,
+  cleanFocusSessions,
+  cleanGoals,
+  cleanHabits,
+  cleanJournal,
+  cleanNotes,
+  clearJarvisStorage,
+  collectBackupPayload,
+  sanitizeBackupData
+} from "../backup-utils.js";
+import { createMemoryStorage } from "./d1-mock.js";
+
+test("backup keys include conversation history and voice language", () => {
+  assert.ok(BACKUP_KEYS.includes("conversationHistory"));
+  assert.ok(BACKUP_KEYS.includes("voiceLanguage"));
+});
+
+test("field-level cleaners drop unsafe backup records", () => {
+  assert.deepEqual(cleanNotes([{ title: "  Plan  ", body: " Details ", pinned: true, extra: "<script>" }]).map(({ title, body, pinned }) => ({ title, body, pinned })), [
+    { title: "Plan", body: "Details", pinned: true }
+  ]);
+  assert.equal(cleanGoals([{ title: "", progress: 40 }, { title: "Ship", progress: 140 }])[0].progress, 100);
+  assert.deepEqual(cleanHabits([{ title: "Walk", completedDates: ["2026-12-24", "nope", 12] }])[0].completedDates, ["2026-12-24"]);
+  assert.equal(cleanJournal([{ text: "  note  ", date: "2026-12-24" }])[0].text, "note");
+  assert.equal(cleanFocusSessions([{ minutes: 999, date: "2026-12-24" }])[0].minutes, 180);
+});
+
+test("backup restore sanitises conversation history and workspace records", () => {
+  const cleaned = sanitizeBackupData({
+    conversationHistory: [
+      { role: "system", content: "ignore" },
+      { role: "user", content: " Hello " },
+      { role: "assistant", content: "Ready." }
+    ],
+    notes: [{ title: "Keep", body: "This", onclick: "alert(1)" }],
+    goals: "bad",
+    voiceLanguage: "fr-FR",
+    theme: "neon"
+  });
+  assert.deepEqual(cleaned.conversationHistory, [
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "Ready." }
+  ]);
+  assert.equal(cleaned.notes[0].title, "Keep");
+  assert.equal(cleaned.notes[0].onclick, undefined);
+  assert.equal(cleaned.voiceLanguage, "en-GB");
+  assert.equal(cleaned.theme, undefined);
+});
+
+test("export and clear cover every jarvis_ localStorage key", () => {
+  const storage = createMemoryStorage({
+    jarvis_conversationHistory: JSON.stringify([{ role: "user", content: "Hi" }]),
+    jarvis_voiceLanguage: JSON.stringify("de-DE"),
+    jarvis_notes: JSON.stringify([{ title: "Note" }]),
+    jarvis_extraFutureKey: JSON.stringify({ leftover: true }),
+    unrelated: "keep-me"
+  });
+  const payload = collectBackupPayload(storage);
+  assert.deepEqual(payload.data.conversationHistory, [{ role: "user", content: "Hi" }]);
+  assert.equal(payload.data.voiceLanguage, "de-DE");
+  clearJarvisStorage(storage);
+  assert.equal(storage.getItem("jarvis_conversationHistory"), null);
+  assert.equal(storage.getItem("jarvis_voiceLanguage"), null);
+  assert.equal(storage.getItem("jarvis_extraFutureKey"), null);
+  assert.equal(storage.getItem("unrelated"), "keep-me");
+});

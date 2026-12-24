@@ -101,7 +101,8 @@ test("voice interruption monitoring starts after browser speech begins", () => {
 
 test("voice conversations use browser speech synthesis and fail gracefully when it is unavailable", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(js, /pickPreferredEnglishVoice\(voices, 'en-GB'\)/);
+  assert.match(js, /pickPreferredVoice\(voices, voiceLanguage\)/);
+  assert.match(js, /utterance\.lang = voiceLanguage/);
   assert.match(js, /utterance\.rate = JARVIS_SPEECH_RATE/);
   assert.match(js, /utterance\.pitch = JARVIS_SPEECH_PITCH/);
   assert.match(js, /Spoken replies are unavailable in this browser\./);
@@ -161,8 +162,14 @@ test("chat UI explains provider-reported token use without exposing plan balance
 
 test("orb animation respects reduced-motion preferences", () => {
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  const orb = readFileSync(new URL("../orb.js", import.meta.url), "utf8");
   assert.match(css, /@keyframes coreBreath/);
   assert.match(css, /prefers-reduced-motion:reduce[\s\S]*orb-core/);
+  assert.match(orb, /canvas\.getContext\('2d'\)/);
+  assert.match(orb, /if \(ctx\)/);
+  assert.match(orb, /prefers-reduced-motion: reduce/);
+  assert.match(orb, /document\.hidden/);
+  assert.match(orb, /visibilitychange/);
 });
 
 test("startup functions are all defined", () => {

@@ -6,7 +6,7 @@ set -Eeuo pipefail
 
 BUNDLE="${1:-}"
 DEST="${2:-}"
-REF="${3:-recovery-known-good-2026-12-22}"
+REF="${3:-${JARVIS_RESTORE_REF:-main}}"
 
 if [[ -z "$BUNDLE" || -z "$DEST" ]]; then
   echo "Usage: bash scripts/restore-repository.sh <repository.bundle> <new-destination> [git-ref]" >&2
@@ -21,9 +21,12 @@ if [[ -e "$DEST" ]]; then
   exit 1
 fi
 
- git bundle verify "$BUNDLE"
+git bundle verify "$BUNDLE"
 mkdir -p "$(dirname "$DEST")"
 git clone "$BUNDLE" "$DEST"
+if [[ -z "${3:-}" && -z "${JARVIS_RESTORE_REF:-}" ]] && ! git -C "$DEST" rev-parse --verify --quiet "$REF" >/dev/null; then
+  REF="HEAD"
+fi
 git -C "$DEST" checkout --detach "$REF"
 git -C "$DEST" fsck --full
 
