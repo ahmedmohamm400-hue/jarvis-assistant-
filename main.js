@@ -158,7 +158,7 @@ let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
 let loginPassword = '';
-let chatAuthRequired = true;
+let chatAuthRequired = false;
 let recognition = null;
 let interruptionRecognition = null;
 let interruptionStartTimer = null;
@@ -486,8 +486,8 @@ async function restoreSavedConversation() {
     storage.set(HISTORY_IMPORTED_STORAGE_KEY, true);
     applySavedConversation(messages);
     setLoginStatus(messages.length
-      ? 'Chat unlocked. Saved conversation history is loaded from the server.'
-      : 'Chat unlocked for this browser tab. The password is not stored.');
+      ? 'Saved conversation history is loaded from the server.'
+      : 'Chat is ready. Saved conversation history will appear here.');
   } catch (error) {
     applyLocalConversationFallback();
     setLoginStatus(error?.message || 'Chat unlocked, but saved history could not be loaded.');
@@ -671,17 +671,22 @@ function chatAuthHeaders() {
 async function syncChatAccessFromHealth() {
   try {
     const response = await fetch('/api/health');
-    if (!response.ok) return;
-    const data = await response.json();
-    if (data?.authRequired !== false) return;
-    chatAuthRequired = false;
-    const loginForm = $('login-form');
-    if (loginForm) loginForm.hidden = true;
-    setLoginStatus('Preview chat is unlocked. Loading saved conversation history…');
-    await restoreSavedConversation();
+    if (response.ok) {
+      const data = await response.json();
+      chatAuthRequired = data?.authRequired === true;
+    }
   } catch {
-    // Fail closed: keep the password form if health cannot confirm an open preview.
+    chatAuthRequired = false;
   }
+  const loginForm = $('login-form');
+  if (chatAuthRequired) {
+    if (loginForm) loginForm.hidden = false;
+    setLoginStatus('Chat uses the existing J.A.R.V.I.S. login password. It stays in this tab only. Saved conversation history loads after you unlock chat.');
+    return;
+  }
+  if (loginForm) loginForm.hidden = true;
+  setLoginStatus('Chat is ready. Loading saved conversation history…');
+  await restoreSavedConversation();
 }
 
 function setLoginStatus(message) {

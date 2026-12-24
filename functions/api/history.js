@@ -1,7 +1,7 @@
 import {
   isAuthLockedOut,
   isLoginPasswordValid,
-  isOpenPreviewEnabled,
+  isAuthRequired,
   loginLockoutKey,
   pruneExpiredAuthAttempts,
   recordAuthAttempt
@@ -60,13 +60,13 @@ async function authorize(request, env, { requireOrigin = false } = {}) {
   }
   if (rateStatus === "limited") return json({ error: "Too many requests. Please wait a minute." }, 429);
 
-  const openPreview = isOpenPreviewEnabled(env, request);
-  if (!openPreview && !env.JARVIS_LOGIN_PASSWORD) return json({ error: "Chat is not configured yet." }, 503);
+  const authRequired = isAuthRequired(env);
+  if (authRequired && !env.JARVIS_LOGIN_PASSWORD) return json({ error: "Chat is not configured yet." }, 503);
   if (!env.JARVIS_DB) {
     return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
   }
 
-  if (!openPreview) {
+  if (authRequired) {
     let ipHash;
     try {
       ipHash = await loginLockoutKey(request);

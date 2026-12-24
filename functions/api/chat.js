@@ -1,4 +1,4 @@
-import { isAuthLockedOut, isLoginPasswordValid, isOpenPreviewEnabled, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
+import { isAuthLockedOut, isAuthRequired, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
 import { saveChatTurn } from "../../lib/conversation-store.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 
@@ -436,7 +436,7 @@ export async function onRequestPost({ request, env = {} }) {
     }
     if (rateStatus === "limited") return json({ reply: "Too many requests. Please wait a minute." }, 429);
 
-    if (!isOpenPreviewEnabled(env, request)) {
+    if (isAuthRequired(env)) {
       if (!env.JARVIS_LOGIN_PASSWORD) return json({ reply: "Chat is not configured yet." }, 503);
 
       let ipHash;

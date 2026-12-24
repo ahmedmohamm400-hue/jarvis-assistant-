@@ -73,22 +73,32 @@ test("rejects chat requests that omit the Origin header", async () => {
   assert.match((await response.json()).reply, /J\.A\.R\.V\.I\.S\. website/);
 });
 
-test("rejects chat requests without the existing login password", async () => {
-  globalThis.fetch = async () => assert.fail("must not call any external service");
-  const missing = await onRequestPost({
+test("chat works without a login password when auth is not required", async () => {
+  globalThis.fetch = async () => groqSuccess("Open chat reply.");
+  const response = await onRequestPost({
     request: makeRequest({ message: "Hello" }, { Authorization: "" }), env
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reply, "Open chat reply.");
+});
+
+test("rejects chat requests without the existing login password when auth is required", async () => {
+  globalThis.fetch = async () => assert.fail("must not call any external service");
+  const lockedEnv = { ...env, JARVIS_REQUIRE_AUTH: "true" };
+  const missing = await onRequestPost({
+    request: makeRequest({ message: "Hello" }, { Authorization: "" }), env: lockedEnv
   });
   assert.equal(missing.status, 401);
   const wrong = await onRequestPost({
-    request: makeRequest({ message: "Hello" }, { Authorization: "Bearer wrong-password" }), env
+    request: makeRequest({ message: "Hello" }, { Authorization: "Bearer wrong-password" }), env: lockedEnv
   });
   assert.equal(wrong.status, 401);
 });
 
-test("fails closed when the login password secret is missing", async () => {
+test("fails closed when auth is required and the login password secret is missing", async () => {
   const response = await onRequestPost({
     request: makeRequest({ message: "Hello" }),
-    env: { ...env, JARVIS_LOGIN_PASSWORD: "" }
+    env: { ...env, JARVIS_REQUIRE_AUTH: "true", JARVIS_LOGIN_PASSWORD: "" }
   });
   assert.equal(response.status, 503);
 });
@@ -347,7 +357,7 @@ test("recognises a plain look-up request without recency keywords", async () => 
 test("locks out an IP after repeated failed chat passwords", async () => {
   globalThis.fetch = async () => assert.fail("must not call any external service");
   const db = createDb();
-  const lockedEnv = { ...env, JARVIS_DB: db };
+  const lockedEnv = { ...env, JARVIS_DB: db, JARVIS_REQUIRE_AUTH: "true" };
   for (let index = 0; index < 5; index += 1) {
     const failed = await onRequestPost({
       request: makeRequest({ message: "Hello" }, { Authorization: "Bearer wrong-password", "CF-Connecting-IP": "203.0.113.44" }),
@@ -493,9 +503,10 @@ test("unsupported chat methods return 405 JSON instead of falling through", asyn
 });
 
 test("POST /api/chat still uses onRequestPost rather than the 405 fallback", async () => {
+  globalThis.fetch = async () => groqSuccess("Open chat reply.");
   const response = await dispatchChat(makeRequest({ message: "Hello" }, { Authorization: "" }));
-  assert.equal(response.status, 401);
-  assert.equal((await response.json()).reply, "Authentication failed.");
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reply, "Open chat reply.");
 });
 
 test("chat replies still succeed when saved history cannot be written", async () => {

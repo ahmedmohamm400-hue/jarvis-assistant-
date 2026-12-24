@@ -90,7 +90,7 @@ test('self-improvement dispatch quota ignores successful chat logins', async () 
 
 test('self-improvement lockout is independent of the successful dispatch cap', async () => {
   const db = createD1Mock();
-  const env = configuredEnv(db);
+  const env = { ...configuredEnv(db), JARVIS_REQUIRE_AUTH: 'true' };
   globalThis.fetch = async () => assert.fail('must not dispatch after failed authentication');
   for (let index = 0; index < 5; index += 1) {
     const failed = await onRequestPost({
@@ -153,7 +153,7 @@ test('self-improvement still returns 202 when the audit write fails after a succ
 test('health endpoint returns a minimal healthy status', async () => {
   const response = await onRequestGet();
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: true });
+  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: false });
 });
 
 function dispatchSelfImprove(request, env = {}) {
@@ -190,6 +190,24 @@ test('POST /api/self-improve still uses onRequestPost rather than the 405 fallba
   assert.equal(response.status, 503);
 });
 
+test('self-improvement works without a password when auth is not required', async () => {
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  const response = await onRequestPost({
+    request: makeRequest({ request: 'Improve the command interface' }, { Authorization: '' }),
+    env: configuredEnv()
+  });
+  assert.equal(response.status, 202);
+});
+
+test('self-improvement still requires a password when auth is required', async () => {
+  globalThis.fetch = async () => assert.fail('must not dispatch without a password');
+  const response = await onRequestPost({
+    request: makeRequest({ request: 'Improve the command interface' }, { Authorization: '' }),
+    env: { ...configuredEnv(), JARVIS_REQUIRE_AUTH: 'true' }
+  });
+  assert.equal(response.status, 401);
+});
+
 test('unsupported health methods return 405 JSON instead of falling through', async () => {
   for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
     const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method }));
@@ -205,5 +223,5 @@ test('unsupported health methods return 405 JSON instead of falling through', as
 test('GET /api/health still uses onRequestGet rather than the 405 fallback', async () => {
   const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method: 'GET' }));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: true });
+  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: false });
 });

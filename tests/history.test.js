@@ -48,8 +48,17 @@ function dispatchHistory(request, requestEnv = envWith()) {
 
 afterEach(() => { globalThis.fetch = originalFetch; });
 
-test("history reads and writes require the chat login password", async () => {
+test("history reads and writes work without a password when auth is not required", async () => {
   const env = envWith();
+  const response = await onRequestGet({
+    request: makeRequest("/api/history", { headers: { Authorization: "" } }),
+    env
+  });
+  assert.equal(response.status, 200);
+});
+
+test("history reads and writes require the chat login password when auth is required", async () => {
+  const env = { ...envWith(), JARVIS_REQUIRE_AUTH: "true" };
   const missing = await onRequestGet({
     request: makeRequest("/api/history", { headers: { Authorization: "" } }),
     env
@@ -75,12 +84,18 @@ test("history reads and writes require the chat login password", async () => {
   assert.equal(deleted.status, 401);
 });
 
-test("history endpoints fail closed without the login secret or D1", async () => {
-  const missingPassword = await onRequestGet({
+test("history endpoints fail closed without D1, and without the login secret only when auth is required", async () => {
+  const missingPasswordOpen = await onRequestGet({
     request: makeRequest("/api/history"),
     env: { JARVIS_DB: createD1Mock() }
   });
-  assert.equal(missingPassword.status, 503);
+  assert.equal(missingPasswordOpen.status, 200);
+
+  const missingPasswordLocked = await onRequestGet({
+    request: makeRequest("/api/history"),
+    env: { JARVIS_DB: createD1Mock(), JARVIS_REQUIRE_AUTH: "true" }
+  });
+  assert.equal(missingPasswordLocked.status, 503);
 
   const missingDb = await onRequestGet({
     request: makeRequest("/api/history"),
@@ -148,7 +163,7 @@ test("POST and DELETE /api/history reject a missing Origin header", async () => 
 
 test("history lockout triggers after repeated failed passwords", async () => {
   const db = createD1Mock();
-  const env = envWith(db);
+  const env = { ...envWith(db), JARVIS_REQUIRE_AUTH: "true" };
   for (let index = 0; index < 5; index += 1) {
     const failed = await onRequestGet({
       request: makeRequest("/api/history", { headers: { Authorization: "Bearer wrong-password" } }),
@@ -168,7 +183,8 @@ test("failed logins on one endpoint count toward lockout on another", async () =
   const db = createD1Mock();
   const env = {
     ...envWith(db),
-    JARVIS_DISPATCH_TOKEN: "dispatch-token"
+    JARVIS_DISPATCH_TOKEN: "dispatch-token",
+    JARVIS_REQUIRE_AUTH: "true"
   };
   globalThis.fetch = async () => assert.fail("must not dispatch or call chat providers after lockout");
 
@@ -416,6 +432,5 @@ test("unsupported history methods return 405 JSON instead of falling through", a
 
 test("GET /api/history still uses onRequestGet rather than the 405 fallback", async () => {
   const response = await dispatchHistory(makeRequest("/api/history", { headers: { Authorization: "" } }));
-  assert.equal(response.status, 401);
-  assert.equal((await response.json()).error, "Authentication failed.");
+  assert.equal(response.status, 200);
 });

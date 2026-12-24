@@ -10,7 +10,7 @@ The model may edit only `index.html`, `main.js`, `commands.js`, `voice-utils.js`
 
 ### Cloudflare Pages production and preview secrets
 
-- `JARVIS_LOGIN_PASSWORD`: a strong, unique master password. Do not use a password already disclosed in a chat.
+- `JARVIS_LOGIN_PASSWORD`: used only when `JARVIS_REQUIRE_AUTH=true`. Leave auth off unless passwords are being restored.
 - `JARVIS_DISPATCH_TOKEN`: fine-grained token for this repository only, with **Actions: write** and nothing else.
 
 The existing `JARVIS_DB` D1 binding must be present in production and preview. It is used for failed-attempt throttling and the tool audit record.

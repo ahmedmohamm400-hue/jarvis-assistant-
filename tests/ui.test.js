@@ -57,18 +57,25 @@ test("saved conversation history is restored after login and shown in the chat U
   assert.doesNotMatch(js, /conversation-log[\s\S]{0,400}innerHTML/);
 });
 
-test("open preview auto-unlocks chat from /api/health without a password", () => {
+test("dashboard chat is unlocked by default and hides the password form", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const labHtml = readFileSync(new URL("../public/lab.html", import.meta.url), "utf8");
+  const labJs = readFileSync(new URL("../public/lab.js", import.meta.url), "utf8");
+  assert.match(html, /id="login-form"[^>]*hidden/);
+  assert.match(js, /let chatAuthRequired = false/);
   assert.match(js, /async function syncChatAccessFromHealth\(/);
   assert.match(js, /fetch\('\/api\/health'\)/);
-  assert.match(js, /data\?\.authRequired !== false/);
-  assert.match(js, /chatAuthRequired = false/);
+  assert.match(js, /chatAuthRequired = data\?\.authRequired === true/);
   assert.match(js, /loginForm\.hidden = true/);
   assert.match(js, /void syncChatAccessFromHealth\(\)/);
   assert.match(js, /function isChatUnlocked\(/);
   assert.match(js, /chatUnlocked: isChatUnlocked\(\)/);
   assert.match(js, /if \(!isChatUnlocked\(\)\)/);
   assert.doesNotMatch(js, /loginForm\.style/);
+  assert.match(labHtml, /id="password-fields"[^>]*hidden/);
+  assert.doesNotMatch(labHtml, /Master password[\s\S]{0,200}required/);
+  assert.match(labJs, /fetch\('\/api\/health'\)/);
+  assert.match(labJs, /labAuthRequired = data\?\.authRequired === true/);
   assert.equal(html.toLowerCase().includes("<script>"), false);
 });
 
