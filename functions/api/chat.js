@@ -1,4 +1,5 @@
 import { hashClientIp, isAuthLockedOut, isLoginPasswordValid, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
+import { saveChatTurn } from "../../lib/conversation-store.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 
 const MAX_BODY_BYTES = 24 * 1024;
@@ -497,12 +498,23 @@ export async function onRequestPost({ request, env = {} }) {
       : message;
 
     const result = await completeChat({ env, systemPrompt, history, userContent, message, researching });
+    const reply = result.reply.slice(0, 12_000);
+    const publicSources = sources.map(({ title, url }) => ({ title, url }));
+    try {
+      await saveChatTurn(env.JARVIS_DB, {
+        userMessage: message,
+        assistantReply: reply,
+        sources: publicSources
+      });
+    } catch {
+      // History persistence is best-effort; a D1 write error must not hide a successful reply.
+    }
     return json({
-      reply: result.reply.slice(0, 12_000),
+      reply,
       researched: researching,
       usage: result.usage,
       provider: result.provider,
-      sources: sources.map(({ title, url }) => ({ title, url }))
+      sources: publicSources
     });
   } catch (error) {
     const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;

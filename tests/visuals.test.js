@@ -22,7 +22,10 @@ test("light theme overrides cover navigation, labels, forms, voice controls and 
     'html[data-theme=light] #assistant-orb .orb-plasma',
     'html[data-theme=light] #voice-language',
     'html[data-theme=light] #voice-output',
-    'html[data-theme=light] .voice-readout'
+    'html[data-theme=light] .voice-readout',
+    'html[data-theme=light] .conversation-log',
+    'html[data-theme=light] .conversation-text',
+    'html[data-theme=light] .conversation-role'
   ]) {
     assert.match(css, new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `Missing light-theme override for ${selector}`);
   }
