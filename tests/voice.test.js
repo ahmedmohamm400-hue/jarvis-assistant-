@@ -1,6 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice, pickPreferredVoice } from "../voice-utils.js";
+import {
+  chunkSpeechText,
+  cleanSpeechText,
+  getSpeechTranscript,
+  isStopSpeechCommand,
+  JARVIS_SPEECH_PITCH,
+  JARVIS_SPEECH_RATE,
+  pickPreferredEnglishVoice,
+  pickPreferredVoice,
+  rankEnglishSpeechVoices,
+  SPEECH_CHUNK_MAX,
+  SPEECH_CHUNK_MIN
+} from "../voice-utils.js";
 
 test("combines all speech result segments into one command", () => {
   const results = [
@@ -97,10 +109,136 @@ test("selects a voice that matches the chosen non-English language", () => {
 });
 
 test("uses a composed speech rate and pitch rather than the browser defaults", () => {
-  assert.equal(JARVIS_SPEECH_RATE, 0.94);
-  assert.equal(JARVIS_SPEECH_PITCH, 0.92);
-  assert.ok(JARVIS_SPEECH_RATE < 1);
-  assert.ok(JARVIS_SPEECH_PITCH < 1);
+  assert.equal(JARVIS_SPEECH_RATE, 0.93);
+  assert.equal(JARVIS_SPEECH_PITCH, 0.88);
+  assert.ok(JARVIS_SPEECH_RATE >= 0.92 && JARVIS_SPEECH_RATE <= 0.95);
+  assert.ok(JARVIS_SPEECH_PITCH >= 0.85 && JARVIS_SPEECH_PITCH <= 0.90);
+});
+
+test("ranks Google UK English Male and Microsoft Ryan Online (Natural) at the top", () => {
+  const voices = [
+    { name: "Google UK English Female", lang: "en-GB" },
+    { name: "Daniel", lang: "en-GB" },
+    { name: "Microsoft Ryan Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+    { name: "Google UK English Male", lang: "en-GB" },
+    { name: "Samantha", lang: "en-US" }
+  ];
+  assert.equal(pickPreferredEnglishVoice(voices, "en-GB").name, "Google UK English Male");
+  assert.equal(
+    pickPreferredEnglishVoice(voices.filter((voice) => voice.name !== "Google UK English Male"), "en-GB").name,
+    "Microsoft Ryan Online (Natural) - English (United Kingdom)"
+  );
+  assert.deepEqual(
+    rankEnglishSpeechVoices(voices, "en-GB").slice(0, 2).map((voice) => voice.name),
+    ["Google UK English Male", "Microsoft Ryan Online (Natural) - English (United Kingdom)"]
+  );
+});
+
+test("penalizes Sonia and other known-female en-GB voices when a male or neutral British voice exists", () => {
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Microsoft Sonia Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+      { name: "UK English", lang: "en-GB" }
+    ], "en-GB").name,
+    "UK English"
+  );
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Serena", lang: "en-GB" },
+      { name: "Kate", lang: "en-GB" },
+      { name: "Daniel", lang: "en-GB" }
+    ], "en-GB").name,
+    "Daniel"
+  );
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Microsoft Libby Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+      { name: "Arthur", lang: "en-GB" }
+    ], "en-GB").name,
+    "Arthur"
+  );
+});
+
+test("never lets a female Online (Natural) voice beat a British male voice", () => {
+  assert.equal(
+    pickPreferredEnglishVoice([
+      { name: "Microsoft Sonia Online (Natural) - English (United Kingdom)", lang: "en-GB", localService: false },
+      { name: "British Male", lang: "en-GB" }
+    ], "en-GB").name,
+    "British Male"
+  );
+});
+
+test("excludes macOS novelty voices from ranking", () => {
+  const voices = [
+    { name: "Bad News", lang: "en-US" },
+    { name: "Zarvox", lang: "en-US" },
+    { name: "Bubbles", lang: "en-US" },
+    { name: "Whisper", lang: "en-US" },
+    { name: "Fred", lang: "en-US" },
+    { name: "Daniel", lang: "en-GB" }
+  ];
+  assert.equal(pickPreferredEnglishVoice(voices, "en-GB").name, "Daniel");
+  assert.equal(pickPreferredEnglishVoice(voices.filter((voice) => voice.name !== "Daniel"), "en-GB"), null);
+  assert.deepEqual(rankEnglishSpeechVoices(voices, "en-GB").map((voice) => voice.name), ["Daniel"]);
+});
+
+test("chunks speech on sentence boundaries around 180 to 220 characters", () => {
+  const first = "All systems are online and the workshop is ready for your next instruction this evening, Sir.";
+  const second = "I have checked the local dashboard, reminders, saved notes, and finance records before we continue.";
+  const third = "Please tell me which task you would like to review first, and I will prepare a concise briefing.";
+  const chunks = chunkSpeechText(`${first} ${second} ${third}`);
+  assert.ok(chunks.length >= 2);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= SPEECH_CHUNK_MAX);
+    assert.ok(chunk.length > 0);
+  }
+  assert.equal(chunks.join(" "), `${first} ${second} ${third}`);
+  assert.ok(chunks[0].length >= SPEECH_CHUNK_MIN && chunks[0].length <= SPEECH_CHUNK_MAX);
+});
+
+test("falls back cleanly when a single sentence is longer than the chunk limit", () => {
+  const sentence = "This deliberately long sentence keeps going with ordinary words so the chunker must wrap at a clean word boundary without dropping any of the original vocabulary from the spoken reply that Jarvis is about to read aloud for you.";
+  const chunks = chunkSpeechText(sentence);
+  assert.ok(sentence.length > SPEECH_CHUNK_MAX);
+  assert.ok(chunks.length >= 2);
+  for (const chunk of chunks) assert.ok(chunk.length <= SPEECH_CHUNK_MAX);
+  assert.equal(chunks.join(" "), sentence);
+  assert.equal(chunks.join(" ").split(" ").length, sentence.split(" ").length);
+});
+
+test("cleans markdown, emoji, citations, underscores, and spoken forms before playback", () => {
+  const cleaned = cleanSpeechText(`
+# Status
+- Check **J.A.R.V.I.S.** _systems_ and \`voice\` output.
+> Quoted note
+| Item | Cost |
+| --- | --- |
+| Cable | €5 |
+See the briefing [1] for details, e.g. power & cooling at 98% 🔧
+`);
+  assert.equal(cleaned.includes("#"), false);
+  assert.equal(cleaned.includes("**"), false);
+  assert.equal(cleaned.includes("`"), false);
+  assert.equal(cleaned.includes("[1]"), false);
+  assert.equal(cleaned.includes("🔧"), false);
+  assert.match(cleaned, /Jarvis/);
+  assert.equal(cleaned.includes("J.A.R.V.I.S."), false);
+  assert.match(cleaned, /systems/);
+  assert.equal(cleaned.includes("_"), false);
+  assert.match(cleaned, /5 euros/);
+  assert.match(cleaned, /for example/);
+  assert.match(cleaned, /power and cooling/);
+  assert.match(cleaned, /98 percent/);
+  assert.equal(cleaned.includes("|"), false);
+});
+
+test("truncates overly long speech at a clean sentence boundary", () => {
+  const text = `${"Ready. ".repeat(20)}This trailing sentence should be removed when the limit is reached. Extra words follow.`;
+  const cleaned = cleanSpeechText(text, 80);
+  assert.ok(cleaned.length <= 80);
+  assert.match(cleaned, /Ready\.$/);
+  assert.equal(cleaned.includes("trailing"), false);
 });
 
 test("recognizes direct speech interruption commands without matching ordinary conversation", () => {

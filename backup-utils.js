@@ -1,4 +1,5 @@
 import { cleanConversationHistory } from './conversation-utils.js';
+import { clampSpeechPitch, clampSpeechRate } from './voice-utils.js';
 
 export const STORAGE_PREFIX = 'jarvis_';
 export const VOICE_LANGUAGES = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'];
@@ -16,7 +17,10 @@ export const BACKUP_KEYS = [
   'focusTimer',
   'theme',
   'conversationHistory',
-  'voiceLanguage'
+  'voiceLanguage',
+  'voiceName',
+  'voiceRate',
+  'voicePitch'
 ];
 
 const asText = (value, maxLength) =>
@@ -131,6 +135,9 @@ export function sanitizeBackupData(data) {
   if (typeof data.speakReplies === 'boolean') cleaned.speakReplies = data.speakReplies;
   if (data.theme === 'light' || data.theme === 'dark') cleaned.theme = data.theme;
   if (typeof data.voiceLanguage === 'string') cleaned.voiceLanguage = cleanVoiceLanguage(data.voiceLanguage);
+  if (typeof data.voiceName === 'string') cleaned.voiceName = data.voiceName.trim().slice(0, 180);
+  if (data.voiceRate !== undefined) cleaned.voiceRate = clampSpeechRate(data.voiceRate);
+  if (data.voicePitch !== undefined) cleaned.voicePitch = clampSpeechPitch(data.voicePitch);
   const focusTimer = cleanFocusTimer(data.focusTimer);
   if (focusTimer) cleaned.focusTimer = focusTimer;
   return cleaned;

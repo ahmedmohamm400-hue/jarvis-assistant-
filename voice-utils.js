@@ -10,10 +10,73 @@ export function getSpeechTranscript(results) {
 }
 
 /** Calm, composed delivery: slightly slower and lower than the browser defaults. */
-export const JARVIS_SPEECH_RATE = 0.94;
-export const JARVIS_SPEECH_PITCH = 0.92;
+export const JARVIS_SPEECH_RATE = 0.93;
+export const JARVIS_SPEECH_PITCH = 0.88;
+export const JARVIS_SPEECH_RATE_MIN = 0.7;
+export const JARVIS_SPEECH_RATE_MAX = 1.2;
+export const JARVIS_SPEECH_PITCH_MIN = 0.6;
+export const JARVIS_SPEECH_PITCH_MAX = 1.2;
+export const SPEECH_CHUNK_MIN = 180;
+export const SPEECH_CHUNK_MAX = 220;
+export const MAX_SPEECH_CHARS = 3_500;
+export const SPEECH_CHUNK_PAUSE_MS = 160;
+export const VOICE_PREVIEW_LINE = 'At your service, Sir. All systems are online.';
 
-const PREFERRED_BRITISH_MALE_VOICES = ['daniel', 'arthur', 'oliver', 'george', 'ryan'];
+const PREFERRED_BRITISH_MALE_VOICES = [
+  'google uk english male',
+  'microsoft ryan online (natural)',
+  'ryan',
+  'microsoft george online (natural)',
+  'george',
+  'microsoft thomas online (natural)',
+  'thomas',
+  'daniel',
+  'arthur',
+  'oliver',
+  'jamie',
+  'malcolm'
+];
+
+const KNOWN_FEMALE_VOICES = [
+  'serena',
+  'kate',
+  'stephanie',
+  'martha',
+  'fiona',
+  'sonia',
+  'libby',
+  'hazel',
+  'susan',
+  'google uk english female'
+];
+
+const NOVELTY_VOICES = [
+  'albert',
+  'bad news',
+  'bahh',
+  'bells',
+  'boing',
+  'bubbles',
+  'cellos',
+  'good news',
+  'jester',
+  'organ',
+  'superstar',
+  'trinoids',
+  'whisper',
+  'wobble',
+  'zarvox',
+  'fred',
+  'junior',
+  'kathy',
+  'ralph',
+  'deranged',
+  'hysterical',
+  'pipe organ',
+  'princess',
+  'bruce',
+  'agnes'
+];
 
 function voiceName(voice) {
   return String(voice?.name || '').toLowerCase();
@@ -34,11 +97,35 @@ function isBritishVoice(voice, preferredLang = 'en-GB') {
   return lang === preferred || lang === 'en-gb' || lang.startsWith('en-gb-');
 }
 
+function nameHasToken(name, token) {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z])${escaped}(?:[^a-z]|$)`).test(name);
+}
+
 function preferredNameRank(voice) {
   const name = voiceName(voice);
   return PREFERRED_BRITISH_MALE_VOICES.findIndex((candidate) =>
-    new RegExp(`(?:^|[^a-z])${candidate}(?:[^a-z]|$)`).test(name)
+    candidate.includes(' ') || candidate.includes('(')
+      ? name.includes(candidate)
+      : nameHasToken(name, candidate)
   );
+}
+
+function isNoveltyVoice(voice) {
+  const name = voiceName(voice);
+  return NOVELTY_VOICES.some((candidate) => nameHasToken(name, candidate) || name === candidate);
+}
+
+function isKnownFemaleVoice(voice) {
+  const name = voiceName(voice);
+  if (/\bfemale\b|\bwoman\b/.test(name)) return true;
+  return KNOWN_FEMALE_VOICES.some((candidate) =>
+    candidate.includes(' ') ? name.includes(candidate) : nameHasToken(name, candidate)
+  );
+}
+
+function isMaleOrNeutralBritishVoice(voice) {
+  return isBritishVoice(voice) && !isNoveltyVoice(voice) && !isKnownFemaleVoice(voice);
 }
 
 function qualityScore(voice) {
@@ -56,8 +143,8 @@ function qualityScore(voice) {
 
 function maleHintScore(voice) {
   const name = voiceName(voice);
-  if (/\bfemale\b|\bwoman\b/.test(name)) return -6;
-  if (/\bmale\b|\bman\b/.test(name)) return 3;
+  if (isKnownFemaleVoice(voice)) return -800;
+  if (/\bmale\b|\bman\b/.test(name)) return 400;
   return 0;
 }
 
@@ -71,7 +158,9 @@ function matchesPreferredLanguage(voice, preferredLang) {
   return lang === preferred || lang.startsWith(`${preferred}-`) || lang.split('-')[0] === languagePrefix(preferred);
 }
 
-function scoreVoice(voice, preferredLang) {
+function scoreVoice(voice, preferredLang, voices = []) {
+  if (isNoveltyVoice(voice)) return -1;
+
   const preferred = String(preferredLang || 'en-GB');
   if (!preferred.toLowerCase().startsWith('en')) {
     if (!matchesPreferredLanguage(voice, preferred)) return -1;
@@ -87,10 +176,13 @@ function scoreVoice(voice, preferredLang) {
   const english = isEnglishVoice(voice);
   if (!english && nameRank < 0) return -1;
 
+  const maleOrNeutralBritishExists = voices.some((candidate) => isMaleOrNeutralBritishVoice(candidate));
+  if (isKnownFemaleVoice(voice) && maleOrNeutralBritishExists) return -1;
+
   let score = 0;
-  if (nameRank >= 0 && british) score += 1_000 - nameRank * 10;
+  if (nameRank >= 0 && british) score += 5_000 - nameRank * 400;
   else if (british) score += 500;
-  else if (nameRank >= 0 && english) score += 300 - nameRank * 10;
+  else if (nameRank >= 0 && english) score += 2_000 - nameRank * 400;
   else if (english) score += 200;
   else return -1;
 
@@ -100,15 +192,19 @@ function scoreVoice(voice, preferredLang) {
   return score;
 }
 
+function usableVoices(voices) {
+  return Array.isArray(voices) ? voices.filter((voice) => voice && typeof voice === 'object') : [];
+}
+
 /** Prefer a calm British male voice when English (UK) is selected; otherwise match the chosen language. */
 export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
-  const list = Array.isArray(voices) ? voices.filter((voice) => voice && typeof voice === 'object') : [];
+  const list = usableVoices(voices);
   if (!list.length) return null;
 
   let best = null;
   let bestScore = -1;
   for (const voice of list) {
-    const score = scoreVoice(voice, preferredLang);
+    const score = scoreVoice(voice, preferredLang, list);
     if (score > bestScore) {
       best = voice;
       bestScore = score;
@@ -119,6 +215,141 @@ export function pickPreferredEnglishVoice(voices, preferredLang = 'en-GB') {
 
 export function pickPreferredVoice(voices, preferredLang = 'en-GB') {
   return pickPreferredEnglishVoice(voices, preferredLang);
+}
+
+/** Rank English voices for the output dropdown, with British male voices first. */
+export function rankEnglishSpeechVoices(voices, preferredLang = 'en-GB') {
+  return usableVoices(voices)
+    .filter((voice) => isEnglishVoice(voice) && !isNoveltyVoice(voice))
+    .map((voice) => ({ voice, score: scoreVoice(voice, preferredLang, usableVoices(voices)) }))
+    .sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score;
+      return String(left.voice.name || '').localeCompare(String(right.voice.name || ''));
+    })
+    .map((entry) => entry.voice);
+}
+
+export function clampSpeechRate(value, fallback = JARVIS_SPEECH_RATE) {
+  const rate = Number(value);
+  if (!Number.isFinite(rate)) return fallback;
+  return Math.min(JARVIS_SPEECH_RATE_MAX, Math.max(JARVIS_SPEECH_RATE_MIN, Math.round(rate * 100) / 100));
+}
+
+export function clampSpeechPitch(value, fallback = JARVIS_SPEECH_PITCH) {
+  const pitch = Number(value);
+  if (!Number.isFinite(pitch)) return fallback;
+  return Math.min(JARVIS_SPEECH_PITCH_MAX, Math.max(JARVIS_SPEECH_PITCH_MIN, Math.round(pitch * 100) / 100));
+}
+
+function truncateSpeechAtSentence(text, maxLength) {
+  if (text.length <= maxLength) return text;
+  const slice = text.slice(0, maxLength);
+  const boundary = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '), slice.lastIndexOf('.'), slice.lastIndexOf('!'), slice.lastIndexOf('?'));
+  if (boundary >= Math.floor(maxLength * 0.45)) return slice.slice(0, boundary + 1).trim();
+  const lastSpace = slice.lastIndexOf(' ');
+  return (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim();
+}
+
+/** Strip markup, expand spoken forms, and keep a clean sentence-bounded utterance. */
+export function cleanSpeechText(message, maxLength = MAX_SPEECH_CHARS) {
+  let text = String(message ?? '');
+  text = text.replace(/```[\s\S]*?```/g, ' ');
+  text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/)[^)]+\)/g, '$1');
+  text = text.replace(/https?:\/\/\S+/g, ' ');
+  text = text.replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, ' ');
+  text = text.replace(/\|/g, ' ');
+  text = text.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  text = text.replace(/^\s{0,3}>\s?/gm, '');
+  text = text.replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '');
+  text = text.replace(/\[\d+\]/g, '');
+  text = text.replace(/\p{Extended_Pictographic}/gu, '');
+  text = text.replace(/[\uFE0F\u200D]/g, '');
+  text = text.replace(/[*_~`]+/g, ' ');
+  text = text.replace(/\bJ\.?\s*A\.?\s*R\.?\s*V\.?\s*I\.?\s*S\.?\b/gi, 'Jarvis');
+  text = text.replace(/\be\.g\./gi, 'for example');
+  text = text.replace(/€\s*(\d+(?:[.,]\d+)?)/g, '$1 euros');
+  text = text.replace(/(\d+(?:[.,]\d+)?)\s*€/g, '$1 euros');
+  text = text.replace(/£\s*(\d+(?:[.,]\d+)?)/g, '$1 pounds');
+  text = text.replace(/(\d+(?:[.,]\d+)?)\s*£/g, '$1 pounds');
+  text = text.replace(/\$\s*(\d+(?:[.,]\d+)?)/g, '$1 dollars');
+  text = text.replace(/(\d+(?:[.,]\d+)?)\s*\$/g, '$1 dollars');
+  text = text.replace(/¥\s*(\d+(?:[.,]\d+)?)/g, '$1 yen');
+  text = text.replace(/€/g, ' euros ');
+  text = text.replace(/£/g, ' pounds ');
+  text = text.replace(/\$/g, ' dollars ');
+  text = text.replace(/¥/g, ' yen ');
+  text = text.replace(/&/g, ' and ');
+  text = text.replace(/%/g, ' percent');
+  text = text.replace(/\s+/g, ' ').trim();
+  const limit = Number.isFinite(Number(maxLength)) ? Math.max(1, Number(maxLength)) : MAX_SPEECH_CHARS;
+  return truncateSpeechAtSentence(text, limit);
+}
+
+function splitSentences(text) {
+  return String(text)
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function splitLongSentence(sentence, maxChars) {
+  const words = sentence.split(/\s+/).filter(Boolean);
+  const chunks = [];
+  let current = '';
+  for (const word of words) {
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= maxChars) {
+      current = next;
+      continue;
+    }
+    if (current) chunks.push(current);
+    if (word.length <= maxChars) {
+      current = word;
+      continue;
+    }
+    for (let index = 0; index < word.length; index += maxChars) {
+      const piece = word.slice(index, index + maxChars);
+      if (index + maxChars < word.length) chunks.push(piece);
+      else current = piece;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+/** Split cleaned speech into ~180–220 character sentence chunks, falling back on long sentences. */
+export function chunkSpeechText(text, maxChars = SPEECH_CHUNK_MAX) {
+  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const limit = Number.isFinite(Number(maxChars)) ? Math.max(SPEECH_CHUNK_MIN, Number(maxChars)) : SPEECH_CHUNK_MAX;
+  const chunks = [];
+  let current = '';
+
+  for (const sentence of splitSentences(cleaned)) {
+    if (sentence.length > limit) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      chunks.push(...splitLongSentence(sentence, limit));
+      continue;
+    }
+    const next = current ? `${current} ${sentence}` : sentence;
+    if (next.length <= limit) current = next;
+    else {
+      if (current) chunks.push(current);
+      current = sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+export function speechChunkWatchdogMs(text, rate = JARVIS_SPEECH_RATE) {
+  const length = String(text ?? '').length;
+  const safeRate = clampSpeechRate(rate);
+  const estimated = Math.ceil((length / (11 * safeRate)) * 1_000) + 2_400;
+  return Math.min(14_000, Math.max(3_200, estimated));
 }
 
 export function isStopSpeechCommand(transcript) {

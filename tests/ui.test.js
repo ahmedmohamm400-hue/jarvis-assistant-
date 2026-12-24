@@ -101,10 +101,12 @@ test("voice interruption monitoring starts after browser speech begins", () => {
 
 test("voice conversations use browser speech synthesis and fail gracefully when it is unavailable", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(js, /pickPreferredVoice\(voices, voiceLanguage\)/);
+  assert.match(js, /pickPreferredVoice\(list, voiceLanguage\)/);
   assert.match(js, /utterance\.lang = voiceLanguage/);
-  assert.match(js, /utterance\.rate = JARVIS_SPEECH_RATE/);
-  assert.match(js, /utterance\.pitch = JARVIS_SPEECH_PITCH/);
+  assert.match(js, /utterance\.rate = speechRate/);
+  assert.match(js, /utterance\.pitch = speechPitch/);
+  assert.match(js, /chunkSpeechText\(spoken\)/);
+  assert.match(js, /if \(speechSynthesisBusy\(\)\) window\.speechSynthesis\.cancel\(\)/);
   assert.match(js, /Spoken replies are unavailable in this browser\./);
   assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
   assert.doesNotMatch(js, /\/api\/tts|ElevenLabs/);
@@ -193,6 +195,11 @@ test('chat context, memory controls and voice feedback are exposed accessibly', 
   assert.match(html, /id="memory-search"/);
   assert.match(html, /id="voice-transcript"[^>]*aria-live="polite"/);
   assert.match(html, /id="voice-language"/);
+  assert.match(html, /id="voice-output"/);
+  assert.match(html, /id="voice-rate"/);
+  assert.match(html, /id="voice-pitch"/);
+  assert.match(html, /id="preview-voice"/);
+  assert.match(html, /id="voice-readout"/);
 });
 
 

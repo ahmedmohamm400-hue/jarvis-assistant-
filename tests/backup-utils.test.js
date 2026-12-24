@@ -18,6 +18,9 @@ import { createMemoryStorage } from "./d1-mock.js";
 test("backup keys include conversation history and voice language", () => {
   assert.ok(BACKUP_KEYS.includes("conversationHistory"));
   assert.ok(BACKUP_KEYS.includes("voiceLanguage"));
+  assert.ok(BACKUP_KEYS.includes("voiceName"));
+  assert.ok(BACKUP_KEYS.includes("voiceRate"));
+  assert.ok(BACKUP_KEYS.includes("voicePitch"));
 });
 
 test("field-level cleaners drop unsafe backup records", () => {
@@ -40,6 +43,9 @@ test("backup restore sanitises conversation history and workspace records", () =
     notes: [{ title: "Keep", body: "This", onclick: "alert(1)" }],
     goals: "bad",
     voiceLanguage: "fr-FR",
+    voiceName: "  Daniel  ",
+    voiceRate: 4,
+    voicePitch: 0.1,
     theme: "neon"
   });
   assert.deepEqual(cleaned.conversationHistory, [
@@ -49,6 +55,9 @@ test("backup restore sanitises conversation history and workspace records", () =
   assert.equal(cleaned.notes[0].title, "Keep");
   assert.equal(cleaned.notes[0].onclick, undefined);
   assert.equal(cleaned.voiceLanguage, "en-GB");
+  assert.equal(cleaned.voiceName, "Daniel");
+  assert.equal(cleaned.voiceRate, 1.2);
+  assert.equal(cleaned.voicePitch, 0.6);
   assert.equal(cleaned.theme, undefined);
 });
 
