@@ -229,6 +229,28 @@ export function rankEnglishSpeechVoices(voices, preferredLang = 'en-GB') {
     .map((entry) => entry.voice);
 }
 
+/** Rank voices for the output dropdown in the selected language. */
+export function rankSpeechVoices(voices, preferredLang = 'en-GB') {
+  const preferred = String(preferredLang || 'en-GB');
+  if (preferred.toLowerCase().startsWith('en')) {
+    return rankEnglishSpeechVoices(voices, preferred);
+  }
+  const list = usableVoices(voices);
+  return list
+    .filter((voice) => matchesPreferredLanguage(voice, preferred) && !isNoveltyVoice(voice))
+    .map((voice) => ({ voice, score: scoreVoice(voice, preferred, list) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score;
+      return String(left.voice.name || '').localeCompare(String(right.voice.name || ''));
+    })
+    .map((entry) => entry.voice);
+}
+
+export function voiceMatchesLanguage(voice, preferredLang = 'en-GB') {
+  return matchesPreferredLanguage(voice, preferredLang);
+}
+
 export function clampSpeechRate(value, fallback = JARVIS_SPEECH_RATE) {
   const rate = Number(value);
   if (!Number.isFinite(rate)) return fallback;

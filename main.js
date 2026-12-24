@@ -9,10 +9,11 @@ import {
   JARVIS_SPEECH_PITCH,
   JARVIS_SPEECH_RATE,
   pickPreferredVoice,
-  rankEnglishSpeechVoices,
+  rankSpeechVoices,
   SPEECH_CHUNK_PAUSE_MS,
   speechChunkWatchdogMs,
-  VOICE_PREVIEW_LINE
+  VOICE_PREVIEW_LINE,
+  voiceMatchesLanguage
 } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
@@ -465,22 +466,29 @@ function loadSpeechVoices() {
   if (cachedSpeechVoices.length) return Promise.resolve(cachedSpeechVoices);
   return new Promise((resolve) => {
     let settled = false;
+    let timer = null;
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (typeof window.speechSynthesis.removeEventListener === 'function') {
+        window.speechSynthesis.removeEventListener('voiceschanged', finish);
+      }
+      window.clearTimeout(timer);
       refreshSpeechVoices();
       resolve(cachedSpeechVoices);
     };
     window.speechSynthesis.addEventListener('voiceschanged', finish);
-    window.setTimeout(finish, 1_500);
+    timer = window.setTimeout(finish, 1_500);
   });
 }
 
 function resolveSpeechVoice(voices) {
   const list = Array.isArray(voices) ? voices : [];
-  if (voiceName && String(voiceLanguage).toLowerCase().startsWith('en')) {
+  if (voiceName) {
     const selected = list.find((voice) => voice?.name === voiceName);
-    if (selected) return selected;
+    if (selected && (String(voiceLanguage).toLowerCase().startsWith('en') || voiceMatchesLanguage(selected, voiceLanguage))) {
+      return selected;
+    }
   }
   return pickPreferredVoice(list, voiceLanguage);
 }
@@ -628,11 +636,14 @@ function playSpeechChunk(chunk, generation, voice) {
 
     let settled = false;
     let watchdog = null;
-    const finish = (played) => {
+    const finish = (played, error = '') => {
       if (settled) return;
       settled = true;
       if (watchdog !== null) window.clearTimeout(watchdog);
-      resolve(played && generation === speechGeneration);
+      resolve({
+        played: played && generation === speechGeneration,
+        error: String(error || '')
+      });
     };
     utterance.onstart = () => {
       if (generation !== speechGeneration) return;
@@ -640,8 +651,13 @@ function playSpeechChunk(chunk, generation, voice) {
       scheduleSpeechInterruptionListener();
     };
     utterance.onend = () => finish(true);
-    utterance.onerror = () => finish(false);
-    watchdog = window.setTimeout(() => finish(true), speechChunkWatchdogMs(chunk, speechRate));
+    utterance.onerror = (event) => finish(false, event?.error || 'error');
+    watchdog = window.setTimeout(() => {
+      if (generation === speechGeneration && speechSynthesisBusy()) {
+        window.speechSynthesis.cancel();
+      }
+      finish(true);
+    }, speechChunkWatchdogMs(chunk, speechRate));
     speakUtterance(utterance);
   });
 }
@@ -664,8 +680,19 @@ async function playSpeech(spoken) {
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (generation !== speechGeneration) return false;
-      const played = await playSpeechChunk(chunks[index], generation, voice);
-      if (!played) return false;
+      const outcome = await playSpeechChunk(chunks[index], generation, voice);
+      const played = Boolean(outcome?.played);
+      if (!played) {
+        if (generation === speechGeneration) {
+          const speechError = String(outcome?.error || '');
+          setAssistantMode('idle');
+          if (speechError && speechError !== 'canceled' && speechError !== 'interrupted') {
+            setAssistantMode('error', 'BROWSER VOICE PLAYBACK FAILED');
+            showToast('Spoken replies could not be played in this browser.', 'error');
+          }
+        }
+        return false;
+      }
       if (index < chunks.length - 1) {
         const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
         if (!continued) return false;
@@ -1123,11 +1150,19 @@ bind('briefing-button', 'click', () => {
 function populateVoiceSelect() {
   const select = $('voice-output');
   if (!select) return;
-  const ranked = rankEnglishSpeechVoices(cachedSpeechVoices, 'en-GB');
+  const english = String(voiceLanguage).toLowerCase().startsWith('en');
+  const ranked = rankSpeechVoices(cachedSpeechVoices, voiceLanguage);
   while (select.firstChild) select.removeChild(select.firstChild);
   const autoOption = document.createElement('option');
   autoOption.value = '';
-  autoOption.textContent = 'Auto · best British male';
+  if (!english && !ranked.length) {
+    autoOption.textContent = `No matching ${voiceLanguage} voices`;
+    autoOption.disabled = true;
+    select.disabled = true;
+  } else {
+    autoOption.textContent = english ? 'Auto · best British male' : 'Auto · best matching voice';
+    select.disabled = false;
+  }
   select.append(autoOption);
   for (const voice of ranked) {
     const option = document.createElement('option');
@@ -1140,7 +1175,9 @@ function populateVoiceSelect() {
 }
 
 function updateVoiceReadout(voice = resolveSpeechVoice(cachedSpeechVoices)) {
-  const label = voice?.name || (voiceName || 'AUTO');
+  const resolved = voice || resolveSpeechVoice(cachedSpeechVoices);
+  const english = String(voiceLanguage).toLowerCase().startsWith('en');
+  const label = resolved?.name || (english ? (voiceName || 'AUTO') : 'AUTO');
   setText('voice-readout', `VOICE · ${label}`);
 }
 
@@ -1162,6 +1199,7 @@ if (voiceLanguageSelect) {
     const nextLanguage = voiceLanguageSelect.value;
     voiceLanguage = cleanVoiceLanguage(nextLanguage); storage.set('voiceLanguage', voiceLanguage);
     setText('assistant-activity', `VOICE LANGUAGE · ${voiceLanguage}`);
+    populateVoiceSelect();
     updateVoiceReadout();
   });
 }
@@ -1226,7 +1264,8 @@ bind('speak-last', 'click', () => {
     respond('There is no reply to read aloud yet, Sir.');
     return;
   }
-  speak(lastReply);
+  void unlockSpeechAudio();
+  void speak(lastReply, { force: true });
 });
 
 function updateVoiceButton() {
