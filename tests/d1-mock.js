@@ -30,20 +30,67 @@ export function createD1Mock({ fail = false, failHistoryWrites = false, failPrun
   const isHistoryStatement = (statement) =>
     statement.includes('conversations') || statement.includes('conversation_messages');
 
+  const nextAuthRowid = () => {
+    const maxExisting = authAttempts.reduce((max, row) => Math.max(max, Number(row.rowid) || 0), 0);
+    authRowid = Math.max(authRowid, maxExisting) + 1;
+    return authRowid;
+  };
+
+  const runResult = (changes = 0, lastRowId = authRowid) => ({
+    success: true,
+    meta: { changes, last_row_id: lastRowId }
+  });
+
   const executeRun = (statement, bound) => {
     if (fail) throw new Error('d1 unavailable');
     if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
     if (statement.includes('INSERT INTO auth_attempts')) {
-      authRowid += 1;
+      if (statement.includes('SELECT')) {
+        const [ipHash, attemptedAt, checkKey, cutoff, cap] = bound;
+        const total = authAttempts.filter((row) => (
+          row.ip_hash === checkKey && row.succeeded === 1 && row.attempted_at >= cutoff
+        )).length;
+        if (total >= Number(cap)) return runResult(0);
+        const rowid = nextAuthRowid();
+        authAttempts.push({
+          rowid,
+          ip_hash: ipHash,
+          succeeded: 1,
+          attempted_at: attemptedAt
+        });
+        return runResult(1, rowid);
+      }
+      const rowid = nextAuthRowid();
       authAttempts.push({
-        rowid: authRowid,
+        rowid,
         ip_hash: bound[0],
         succeeded: Number(bound[1]),
         attempted_at: sqliteNow()
       });
+      return runResult(1, rowid);
     }
     if (statement.includes('DELETE FROM auth_attempts')) {
+      if (statement.includes('WHERE rowid = ?')) {
+        const rowid = Number(bound[0]);
+        const before = authAttempts.length;
+        for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
+          if (authAttempts[index].rowid === rowid) authAttempts.splice(index, 1);
+        }
+        return runResult(before - authAttempts.length);
+      }
+      if (statement.includes('attempted_at = ?')) {
+        const [ipHash, attemptedAt] = bound;
+        const before = authAttempts.length;
+        for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
+          const row = authAttempts[index];
+          if (row.ip_hash === ipHash && row.attempted_at === attemptedAt && row.succeeded === 1) {
+            authAttempts.splice(index, 1);
+          }
+        }
+        return runResult(before - authAttempts.length);
+      }
       const cutoff = minutesAgoIso(24 * 60);
+      const before = authAttempts.length;
       if (statement.includes('ip_hash')) {
         const ipHash = bound[0];
         for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
@@ -61,6 +108,7 @@ export function createD1Mock({ fail = false, failHistoryWrites = false, failPrun
           if (expiredIds.has(authAttempts[index].rowid)) authAttempts.splice(index, 1);
         }
       }
+      return runResult(before - authAttempts.length);
     }
     if (statement.includes('DELETE FROM rate_limits')) {
       const cutoff = minutesAgoIso(60);
@@ -162,6 +210,14 @@ export function createD1Mock({ fail = false, failHistoryWrites = false, failPrun
               const cutoff = minutesAgoIso(15);
               const total = authAttempts.filter((row) => row.ip_hash === ipHash && row.succeeded === 0 && row.attempted_at >= cutoff).length;
               return { total };
+            }
+            if (statement.includes('MIN(attempted_at)')) {
+              const [ipHash, cutoff] = bound;
+              const oldest = authAttempts
+                .filter((row) => row.ip_hash === ipHash && row.succeeded === 1 && row.attempted_at >= cutoff)
+                .map((row) => row.attempted_at)
+                .sort()[0] || null;
+              return { oldest };
             }
             if (statement.includes('FROM auth_attempts') && statement.includes('succeeded = 1')) {
               const ipHash = bound[0];
