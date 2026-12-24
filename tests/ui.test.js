@@ -139,7 +139,8 @@ test("active voice conversations listen for stop commands during speech playback
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /function startSpeechInterruptionListener\(\)/);
   assert.match(js, /startSpeechInterruptionListener\(\);/);
-  assert.match(js, /if \(!isStopSpeechCommand\(transcript\)\) return;/);
+  assert.match(js, /if \(isStopSpeechCommand\(transcript\)\) \{/);
+  assert.match(js, /bargeInVoiceSession\(\{ listen: true \}\)/);
   assert.match(js, /scheduleSpeechInterruptionListener\(\)/);
 });
 

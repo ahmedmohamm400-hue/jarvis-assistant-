@@ -4,6 +4,8 @@ import {
   clampSpeechPitch,
   clampSpeechRate,
   cleanSpeechText,
+  createSpeechSentenceQueue,
+  extractCompletedSentences,
   getSpeechTranscript,
   isStopSpeechCommand,
   JARVIS_SPEECH_PITCH,
@@ -166,6 +168,15 @@ let interruptionStartTimer = null;
 let voiceInputPending = false;
 let voiceSessionActive = false;
 let voiceRestartTimer = null;
+let chatAbortController = null;
+let chatAbortReason = '';
+let chatTurnGeneration = 0;
+let chatStreamActive = false;
+let streamingSpeechStarted = false;
+let streamingSpeechPump = false;
+let streamingSpeechWaiters = [];
+const speechSentenceQueue = createSpeechSentenceQueue();
+let streamedReplyText = '';
 let reminderTimer = null;
 let assistantModeTimer = null;
 
@@ -665,8 +676,96 @@ function waitForSpeechPause(delay, generation) {
 
 function chatAuthHeaders() {
   return loginPassword
-    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPassword}` }
-    : { 'Content-Type': 'application/json' };
+    ? { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: `Bearer ${loginPassword}` }
+    : { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
+}
+
+function responseMediaType(response) {
+  return String(response?.headers?.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+}
+
+function parseSseBlock(block) {
+  const lines = String(block || '').split(/\n/);
+  let event = 'message';
+  const dataLines = [];
+  for (const line of lines) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+  }
+  if (!dataLines.length) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join('\n')) };
+  } catch {
+    return { event, data: { token: dataLines.join('\n') } };
+  }
+}
+
+async function readChatSse(response, onDelta) {
+  if (!response.body) throw new Error('The chat service returned an unreadable response.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let donePayload = null;
+
+  const consume = (flush = false) => {
+    if (flush && buffer.trim()) buffer += '\n\n';
+    const blocks = buffer.split('\n\n');
+    buffer = flush ? '' : (blocks.pop() || '');
+    for (const block of blocks) {
+      const parsed = parseSseBlock(block);
+      if (!parsed) continue;
+      if (parsed.event === 'delta' && typeof parsed.data?.token === 'string') onDelta(parsed.data.token);
+      else if (parsed.event === 'done') donePayload = parsed.data;
+      else if (parsed.event === 'error') {
+        throw new Error(typeof parsed.data?.reply === 'string' ? parsed.data.reply : 'The chat service could not complete the request.');
+      }
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) {
+      buffer += decoder.decode();
+      consume(true);
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    consume(false);
+  }
+  return donePayload;
+}
+
+function renderStreamingResponse(message) {
+  const element = $('response');
+  if (!element) return;
+  element.replaceChildren(document.createTextNode(String(message ?? '')));
+}
+
+function notifyStreamingSpeechWaiters() {
+  const waiters = streamingSpeechWaiters;
+  streamingSpeechWaiters = [];
+  waiters.forEach((resolve) => resolve());
+}
+
+function waitForStreamingSpeechIdle() {
+  if (!streamingSpeechPump && speechSentenceQueue.size === 0) return Promise.resolve();
+  return new Promise((resolve) => streamingSpeechWaiters.push(resolve));
+}
+
+function abortActiveChat(reason = 'barge-in') {
+  chatAbortReason = reason;
+  if (chatAbortController) {
+    try { chatAbortController.abort(); } catch (error) {
+      console.warn('J.A.R.V.I.S. could not abort the active chat stream.', error);
+    }
+  }
+}
+
+function looksLikeSpeechEcho(transcript) {
+  const heard = String(transcript || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const spoken = String(streamedReplyText || lastReply || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  if (!heard || !spoken || heard.length < 8) return false;
+  return spoken.startsWith(heard) || spoken.indexOf(heard) !== -1;
 }
 
 async function syncChatAccessFromHealth() {
@@ -731,7 +830,7 @@ function scheduleSpeechInterruptionListener(delay = 250) {
 }
 
 function startSpeechInterruptionListener() {
-  if (!speechOutputActive || !voiceSessionActive || recognition || interruptionRecognition) return;
+  if ((!speechOutputActive && !chatStreamActive) || !voiceSessionActive || recognition || interruptionRecognition) return;
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
     setText('voice-transcript', 'VOICE INTERRUPT UNAVAILABLE · TAP STOP');
@@ -746,12 +845,17 @@ function startSpeechInterruptionListener() {
     activeRecognition.interimResults = true;
     activeRecognition.maxAlternatives = 1;
     activeRecognition.onresult = (event) => {
-      if (interruptionRecognition !== activeRecognition || !speechOutputActive) return;
+      if (interruptionRecognition !== activeRecognition || (!speechOutputActive && !chatStreamActive)) return;
       const transcript = getSpeechTranscript(event.results);
-      if (!isStopSpeechCommand(transcript)) return;
-      setText('voice-transcript', 'VOICE COMMAND · STOPPING SPEECH');
-      cancelSpeechPlayback();
-      setAssistantMode('listening', 'VOICE OUTPUT STOPPED · LISTENING');
+      if (!transcript) return;
+      if (isStopSpeechCommand(transcript)) {
+        setText('voice-transcript', 'VOICE COMMAND · STOPPING SPEECH');
+        bargeInVoiceSession({ listen: true });
+        return;
+      }
+      if (looksLikeSpeechEcho(transcript)) return;
+      setText('voice-transcript', `LIVE TRANSCRIPT · ${transcript}`);
+      bargeInVoiceSession({ listen: true, prompt: transcript });
     };
     activeRecognition.onerror = (event) => {
       if (interruptionRecognition !== activeRecognition) return;
@@ -763,7 +867,7 @@ function startSpeechInterruptionListener() {
     activeRecognition.onend = () => {
       if (interruptionRecognition !== activeRecognition) return;
       interruptionRecognition = null;
-      if (!speechOutputActive || !voiceSessionActive) return;
+      if ((!speechOutputActive && !chatStreamActive) || !voiceSessionActive) return;
       scheduleSpeechInterruptionListener();
     };
     activeRecognition.start();
@@ -778,9 +882,32 @@ function cancelSpeechPlayback() {
   speechGeneration += 1;
   speechActivityGeneration += 1;
   speechOutputActive = false;
+  streamingSpeechStarted = false;
+  streamingSpeechPump = false;
+  speechSentenceQueue.cancel();
+  notifyStreamingSpeechWaiters();
   stopSpeechInterruptionListener();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
+}
+
+function bargeInVoiceSession({ listen = true, prompt = '' } = {}) {
+  abortActiveChat('barge-in');
+  chatStreamActive = false;
+  cancelSpeechPlayback();
+  setChatBusy(false);
+  if (!voiceSessionActive) {
+    setAssistantMode('responding', 'VOICE OUTPUT STOPPED');
+    returnToIdle(1_000);
+    return;
+  }
+  setAssistantMode('listening', 'VOICE OUTPUT STOPPED · LISTENING');
+  const nextPrompt = asText(prompt, 4_000);
+  if (nextPrompt && !isStopSpeechCommand(nextPrompt)) {
+    void talk(nextPrompt).finally(() => scheduleVoiceRestart(450));
+    return;
+  }
+  if (listen) startVoiceRecognition();
 }
 
 async function speak(message, options = {}) {
@@ -906,9 +1033,87 @@ function setChatBusy(busy) {
   }
 }
 
+async function pumpStreamingSpeech() {
+  if (streamingSpeechPump) return;
+  streamingSpeechPump = true;
+  const generation = speechGeneration;
+  try {
+    if (!speechSynthesisAvailable()) {
+      speechSentenceQueue.cancel();
+      return;
+    }
+    const voices = await loadSpeechVoices();
+    if (generation !== speechGeneration) return;
+    const voice = resolveSpeechVoice(voices);
+    updateVoiceReadout(voice);
+
+    while (speechSentenceQueue.size) {
+      if (generation !== speechGeneration) return;
+      const sentence = speechSentenceQueue.dequeue();
+      const chunks = chunkSpeechText(sentence);
+      for (let index = 0; index < chunks.length; index += 1) {
+        if (generation !== speechGeneration) return;
+        const outcome = await playSpeechChunk(chunks[index], generation, voice);
+        if (!outcome?.played) return;
+        if (index < chunks.length - 1) {
+          const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
+          if (!continued) return;
+        }
+      }
+      if (speechSentenceQueue.size) {
+        const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
+        if (!continued) return;
+      }
+    }
+  } finally {
+    if (generation === speechGeneration) streamingSpeechPump = false;
+    if (!streamingSpeechPump && speechSentenceQueue.size === 0) notifyStreamingSpeechWaiters();
+    if (generation === speechGeneration && !chatStreamActive && speechSentenceQueue.size === 0) {
+      speechOutputActive = false;
+      stopSpeechInterruptionListener();
+      updateVoiceButton();
+      if (!chatPending) setAssistantMode('idle');
+    }
+  }
+}
+
+function enqueueStreamingSpeech(sentence) {
+  if (!speakReplies) return;
+  const spoken = speechText(sentence);
+  if (!spoken) return;
+  if (!streamingSpeechStarted) {
+    streamingSpeechStarted = true;
+    speechSentenceQueue.reset();
+    speechOutputActive = true;
+    updateVoiceButton();
+    if (voiceSessionActive) scheduleSpeechInterruptionListener();
+  }
+  speechSentenceQueue.enqueue(spoken);
+  void pumpStreamingSpeech();
+}
+
+function consumeStreamingSpeech(buffer, flush = false) {
+  const extracted = extractCompletedSentences(buffer, { flush });
+  extracted.sentences.forEach((sentence) => enqueueStreamingSpeech(sentence));
+  return extracted.remainder;
+}
+
+async function finishStreamingSpeech() {
+  if (!streamingSpeechStarted) return false;
+  await waitForStreamingSpeechIdle();
+  return true;
+}
+
 async function talk(message) {
   const prompt = asText(message, 4_000);
-  if (!prompt || chatPending) return;
+  if (!prompt) return;
+  const turn = ++chatTurnGeneration;
+  if (chatPending || chatStreamActive || speechOutputActive || speechSentenceQueue.size) {
+    abortActiveChat('barge-in');
+    chatStreamActive = false;
+    cancelSpeechPlayback();
+    setChatBusy(false);
+  }
 
   const memoryCommand = parseRememberCommand(prompt);
   if (memoryCommand?.matched) {
@@ -961,8 +1166,12 @@ async function talk(message) {
     ? 'I’m searching the web now, Sir. I’ll ground the answer in current sources and provide links.'
     : 'One moment, Sir…');
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  chatAbortReason = '';
+  chatAbortController = new AbortController();
+  const timeout = window.setTimeout(() => {
+    chatAbortReason = 'timeout';
+    chatAbortController?.abort();
+  }, CHAT_TIMEOUT_MS);
 
   try {
     const response = await fetch('/api/chat', {
@@ -971,16 +1180,20 @@ async function talk(message) {
       body: JSON.stringify({
         message: prompt,
         memories: selectRelevantMemories(state.memories, prompt, 10),
-        history: conversationHistory.slice(-8)
+        history: conversationHistory.slice(-8),
+        stream: true
       }),
-      signal: controller.signal
+      signal: chatAbortController.signal
     });
 
+    const mediaType = responseMediaType(response);
     let data = {};
-    try {
-      data = await response.json();
-    } catch {
-      throw new Error('The chat service returned an unreadable response.');
+    if (!response.ok || mediaType !== 'text/event-stream') {
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error('The chat service returned an unreadable response.');
+      }
     }
 
     if (response.status === 401) {
@@ -998,7 +1211,24 @@ async function talk(message) {
       throw new Error(serverMessage || `The chat service returned error ${response.status}.`);
     }
 
-    const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
+    if (mediaType === 'text/event-stream') {
+      chatStreamActive = true;
+      streamedReplyText = '';
+      speechSentenceQueue.reset();
+      streamingSpeechStarted = false;
+      if (voiceSessionActive) scheduleSpeechInterruptionListener();
+      let sentenceBuffer = '';
+      const donePayload = await readChatSse(response, (token) => {
+        streamedReplyText += token;
+        sentenceBuffer += token;
+        renderStreamingResponse(streamedReplyText);
+        sentenceBuffer = consumeStreamingSpeech(sentenceBuffer);
+      });
+      consumeStreamingSpeech(sentenceBuffer, true);
+      data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
+    }
+
+    const reply = typeof data.reply === 'string' ? data.reply.trim() : streamedReplyText.trim();
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
     updateTokenUsage(data.usage);
     conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
@@ -1009,10 +1239,21 @@ async function talk(message) {
       { role: 'assistant', content: finalReply, sources: data.sources }
     ]);
     renderConversationLog(savedConversation);
-    if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
+    if (mediaType === 'text/event-stream') {
+      lastReply = finalReply;
+      renderResponse(finalReply, data.sources);
+      chatStreamActive = false;
+      if (speakReplies && streamingSpeechStarted) {
+        if (voiceSessionActive) await finishStreamingSpeech();
+        else void finishStreamingSpeech();
+      } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
+      else respond(finalReply, { sources: data.sources });
+    } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
+    chatStreamActive = false;
     if (error?.name === 'AbortError') {
+      if (turn !== chatTurnGeneration || chatAbortReason === 'barge-in') return;
       if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.');
       else respond('The request took too long and was stopped. Please try again.');
     } else {
@@ -1027,7 +1268,11 @@ async function talk(message) {
     }
   } finally {
     window.clearTimeout(timeout);
-    setChatBusy(false);
+    if (turn === chatTurnGeneration) {
+      chatAbortController = null;
+      chatStreamActive = false;
+      setChatBusy(false);
+    }
   }
 }
 
@@ -1051,7 +1296,7 @@ bind('chat-form', 'submit', (event) => {
   void unlockSpeechAudio();
   const input = $('message');
   const message = input?.value ?? '';
-  if (!message.trim() || chatPending) return;
+  if (!message.trim()) return;
   if (input) input.value = '';
   void talk(message);
 });
@@ -1593,6 +1838,10 @@ function startVoiceRecognition() {
 bind('mic-button', 'click', () => {
   void unlockSpeechAudio();
   if (voiceSessionActive) {
+    if (speechOutputActive || chatPending || chatStreamActive || speechSentenceQueue.size) {
+      bargeInVoiceSession({ listen: true });
+      return;
+    }
     stopVoiceSession();
     return;
   }

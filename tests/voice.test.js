@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   chunkSpeechText,
   cleanSpeechText,
+  createSpeechSentenceQueue,
+  extractCompletedSentences,
   getSpeechTranscript,
   isStopSpeechCommand,
   JARVIS_SPEECH_PITCH,
@@ -283,4 +285,56 @@ test("recognizes direct speech interruption commands without matching ordinary c
   assert.equal(isStopSpeechCommand("Please stop the timer"), false);
   assert.equal(isStopSpeechCommand("I can't stop thinking about it"), false);
   assert.equal(isStopSpeechCommand(""), false);
+});
+
+test("extracts completed sentences incrementally from streamed tokens", () => {
+  let buffer = "";
+  const spoken = [];
+  for (const token of ["Good evening", ", Sir. ", "All systems ", "are ready. ", "Standing by"]) {
+    buffer += token;
+    const extracted = extractCompletedSentences(buffer);
+    spoken.push(...extracted.sentences);
+    buffer = extracted.remainder;
+  }
+  assert.deepEqual(spoken, ["Good evening, Sir.", "All systems are ready."]);
+  assert.equal(buffer, "Standing by");
+  const flushed = extractCompletedSentences(buffer, { flush: true });
+  assert.deepEqual(flushed.sentences, ["Standing by"]);
+  assert.equal(flushed.remainder, "");
+});
+
+test("does not split streamed sentences on abbreviations, acronyms, or decimals", () => {
+  const extracted = extractCompletedSentences(
+    "Dr. Banner met Mr. Stark at 3.14. J.A.R.V.I.S. is online in the U.S. Ask if ready? Yes!\nNext line",
+    { flush: true }
+  );
+  assert.deepEqual(extracted.sentences, [
+    "Dr. Banner met Mr. Stark at 3.14.",
+    "J.A.R.V.I.S. is online in the U.S. Ask if ready?",
+    "Yes!",
+    "Next line"
+  ]);
+});
+
+test("flushes a trailing streamed sentence that never received a final boundary", () => {
+  const pending = extractCompletedSentences("One moment, Sir");
+  assert.deepEqual(pending.sentences, []);
+  assert.equal(pending.remainder, "One moment, Sir");
+  const flushed = extractCompletedSentences("One moment, Sir", { flush: true });
+  assert.deepEqual(flushed.sentences, ["One moment, Sir"]);
+});
+
+test("barge-in cancels the pending speech sentence queue", () => {
+  const queue = createSpeechSentenceQueue();
+  assert.equal(queue.enqueue("Good evening, Sir."), true);
+  assert.equal(queue.enqueue("All systems are ready."), true);
+  assert.equal(queue.size, 2);
+  queue.cancel();
+  assert.equal(queue.size, 0);
+  assert.equal(queue.cancelled, true);
+  assert.equal(queue.enqueue("This must not play."), false);
+  assert.deepEqual(queue.snapshot(), []);
+  queue.reset();
+  assert.equal(queue.enqueue("Listening again, Sir."), true);
+  assert.equal(queue.dequeue(), "Listening again, Sir.");
 });

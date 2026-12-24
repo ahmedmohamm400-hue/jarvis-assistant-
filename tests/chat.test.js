@@ -543,3 +543,210 @@ test("chat replies still succeed when saved history cannot be written", async ()
   assert.equal(response.status, 200);
   assert.equal((await response.json()).reply, "Still available, Sir.");
 });
+
+function groqStream(tokens, usage = { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const token of tokens) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: token } }] })}\n\n`));
+      }
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {} }], usage })}\n\n`));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    }
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+async function readSseEvents(response) {
+  const text = await response.text();
+  return text.split(/\n\n/).flatMap((block) => {
+    const lines = block.split(/\n/);
+    const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || "";
+    const dataLine = lines.find((line) => line.startsWith("data:"));
+    if (!event || !dataLine) return [];
+    return [{ event, data: JSON.parse(dataLine.slice(5).trim()) }];
+  });
+}
+
+test("streams Groq tokens as SSE deltas and keeps non-streaming JSON callers working", async () => {
+  let streamedBody;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+    const body = JSON.parse(options.body);
+    if (body.stream === true) {
+      streamedBody = body;
+      return groqStream(["Good ", "evening, ", "Sir."]);
+    }
+    return groqSuccess("Good evening, Sir.");
+  };
+
+  const streamed = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env
+  });
+  assert.equal(streamed.status, 200);
+  assert.equal(streamed.headers.get("Content-Type"), "text/event-stream; charset=utf-8");
+  const events = await readSseEvents(streamed);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Good ", "evening, ", "Sir."]);
+  const done = events.find((item) => item.event === "done");
+  assert.equal(done.data.reply, "Good evening, Sir.");
+  assert.equal(done.data.provider, "groq");
+  assert.deepEqual(done.data.sources, []);
+  assert.equal(streamedBody.stream, true);
+  assert.equal(streamedBody.model, "openai/gpt-oss-120b");
+
+  const jsonResponse = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env
+  });
+  assert.equal(jsonResponse.status, 200);
+  assert.equal(jsonResponse.headers.get("Content-Type"), "application/json; charset=utf-8");
+  assert.equal((await jsonResponse.json()).reply, "Good evening, Sir.");
+});
+
+test("Accept: text/event-stream also enables SSE without a stream flag", async () => {
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.stream, true);
+    return groqStream(["Ready."]);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }, { Accept: "text/event-stream" }),
+    env
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Ready.");
+});
+
+test("falls back to Gemini SSE deltas when Groq fails before producing tokens", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (requestHostname(url) === "api.groq.com") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.stream, true);
+      return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
+    }
+    assert.equal(requestHostname(url), "generativelanguage.googleapis.com");
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: "Gemini fallback reply." }] } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 }
+    }), { status: 200 });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "delta").data.token, "Gemini fallback reply.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "gemini");
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Gemini fallback reply.");
+  assert.equal(calls[0], "https://api.groq.com/openai/v1/chat/completions");
+});
+
+test("falls back to Workers AI SSE deltas after Groq and Gemini fail", async () => {
+  globalThis.fetch = async (url, options) => {
+    if (requestHostname(url) === "api.groq.com") {
+      assert.equal(JSON.parse(options.body).stream, true);
+      return new Response("nope", { status: 500 });
+    }
+    if (requestHostname(url) === "generativelanguage.googleapis.com") {
+      return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      GEMINI_API_KEY: "test-gemini-key",
+      AI: { async run() { return { response: "Final fallback." }; } }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "delta").data.token, "Final fallback.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
+});
+
+test("saves the completed streamed turn to D1 before the done event", async () => {
+  const db = createDb();
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(JSON.parse(options.body).stream, true);
+    return groqStream(["All systems ", "are ready, Sir."]);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Status report.", stream: true }),
+    env: { ...env, JARVIS_DB: db }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "All systems are ready, Sir.");
+  assert.equal(db.messages.length, 2);
+  assert.equal(db.messages[0].content, "Status report.");
+  assert.equal(db.messages[1].content, "All systems are ready, Sir.");
+});
+
+test("streamed chat still succeeds when D1 history writes fail", async () => {
+  globalThis.fetch = async () => groqStream(["Still available, Sir."]);
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, JARVIS_DB: createDb({ failHistoryWrites: true }) }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Still available, Sir.");
+});
+
+test("streaming requests still enforce Origin checks, rate limits, and optional auth", async () => {
+  globalThis.fetch = async () => assert.fail("must not call any external service");
+  const forbidden = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }, { Origin: "https://attacker.example" }),
+    env
+  });
+  assert.equal(forbidden.status, 403);
+
+  const locked = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }, { Authorization: "" }),
+    env: { ...env, JARVIS_REQUIRE_AUTH: "true" }
+  });
+  assert.equal(locked.status, 401);
+
+  const limitedDb = createDb();
+  const limitedEnv = { ...env, JARVIS_DB: limitedDb };
+  globalThis.fetch = async () => groqStream(["OK."]);
+  for (let index = 0; index < 20; index += 1) {
+    await onRequestPost({
+      request: makeRequest({ message: "Hello", stream: true }, { "CF-Connecting-IP": "203.0.113.77" }),
+      env: limitedEnv
+    });
+  }
+  const limited = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }, { "CF-Connecting-IP": "203.0.113.77" }),
+    env: limitedEnv
+  });
+  assert.equal(limited.status, 429);
+});
+
+test("streaming research still falls back from Parallel to Tavily", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      return new Response(JSON.stringify({
+        results: [{ title: "Tavily source", url: "https://example.com/tavily", content: "Fallback excerpt" }]
+      }), { status: 200 });
+    }
+    assert.equal(JSON.parse(options.body).stream, true);
+    return groqStream(["Research complete."]);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Research this subject", stream: true }),
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  const events = await readSseEvents(response);
+  assert.deepEqual(calls.slice(0, 2), ["https://eu.parallel.ai/v1/search", "https://api.tavily.com/search"]);
+  assert.deepEqual(events.find((item) => item.event === "done").data.sources, [{ title: "Tavily source", url: "https://example.com/tavily" }]);
+});

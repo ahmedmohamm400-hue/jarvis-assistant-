@@ -26,6 +26,30 @@ const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   }
 });
 
+const sseHeaders = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-store, max-age=0",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer"
+};
+
+function mediaType(value) {
+  return String(value || "").split(";")[0].trim().toLowerCase();
+}
+
+function acceptsEventStream(request) {
+  const accept = request.headers.get("Accept") || "";
+  return accept.split(",").some((entry) => mediaType(entry) === "text/event-stream");
+}
+
+function wantsStreaming(request, body) {
+  return body?.stream === true || acceptsEventStream(request);
+}
+
+function encodeSse(event, payload) {
+  return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
 export function onRequest() {
   return new Response(JSON.stringify({ reply: "Method not allowed." }), {
     status: 405,
@@ -376,6 +400,220 @@ async function completeWithWorkersAi({ env, messages, timeoutMs }) {
   return { reply, usage: cleanUsage(data?.result?.usage || data?.usage), provider: "workers-ai" };
 }
 
+function groqDeltaToken(payload) {
+  const delta = payload?.choices?.[0]?.delta;
+  if (typeof delta?.content === "string") return delta.content;
+  if (Array.isArray(delta?.content)) {
+    return delta.content.map((part) => typeof part === "string" ? part : String(part?.text || "")).join("");
+  }
+  const message = payload?.choices?.[0]?.message?.content;
+  return typeof message === "string" ? message : "";
+}
+
+function parseSseBlocks(buffer) {
+  const blocks = String(buffer || "").split(/\n\n/);
+  const rest = blocks.pop() || "";
+  const events = [];
+  for (const block of blocks) {
+    const data = block.split(/\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (data) events.push(data);
+  }
+  return { events, rest };
+}
+
+async function streamWithGroq({ env, messages, message, researching, timeoutMs, deadline, onToken }) {
+  if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  const controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  let producedTokens = false;
+  let reply = "";
+  let usage = null;
+
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-120b",
+        max_completion_tokens: MAX_COMPLETION_TOKENS,
+        reasoning_effort: needsDeepReasoning(message, researching) ? "high" : "medium",
+        stream: true,
+        messages
+      }),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      throw providerError(response.status === 429
+        ? "J.A.R.V.I.S. is temporarily busy. Please try again shortly."
+        : "The AI service could not complete the request. Please try again.",
+      response.status === 429 ? 503 : 502);
+    }
+    if (!response.body) throw providerError("The AI service returned an empty response. Please try again.");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+
+    while (true) {
+      if (remainingMs(deadline) < 1) {
+        controller.abort();
+        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
+        break;
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const parsed = parseSseBlocks(sseBuffer);
+      sseBuffer = parsed.rest;
+      for (const data of parsed.events) {
+        if (data === "[DONE]") continue;
+        let payload;
+        try { payload = JSON.parse(data); }
+        catch { continue; }
+        usage = cleanUsage(payload?.usage) || usage;
+        const token = groqDeltaToken(payload);
+        if (!token) continue;
+        if (!producedTokens) {
+          producedTokens = true;
+          clearTimeout(timer);
+          timer = null;
+        }
+        reply += token;
+        if (typeof onToken === "function") onToken(token);
+      }
+    }
+
+    const trimmed = reply.trim();
+    if (!trimmed) throw providerError("The AI service returned an empty response. Please try again.");
+    return { reply: trimmed, usage, provider: "groq" };
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "groq" };
+      throw timeoutError("The AI service took too long to respond. Please try again.");
+    }
+    if (producedTokens) {
+      error.producedTokens = true;
+      error.partialReply = reply.trim();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function completeChatStreaming({ env, systemPrompt, history, userContent, message, researching, onToken }) {
+  const deadline = Date.now() + CHAT_TIMEOUT_MS;
+  const messages = [
+    { role: "system", content: systemPrompt },
+    ...history,
+    { role: "user", content: userContent }
+  ];
+  let lastError = null;
+
+  if (env.GROQ_API_KEY) {
+    try {
+      return await streamWithGroq({
+        env,
+        messages,
+        message,
+        researching,
+        timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS),
+        deadline,
+        onToken
+      });
+    } catch (error) {
+      if (error?.producedTokens && error.partialReply) {
+        return { reply: error.partialReply, usage: null, provider: "groq" };
+      }
+      if (error?.producedTokens) throw error;
+      lastError = error;
+    }
+  }
+
+  if (env.GEMINI_API_KEY) {
+    try {
+      const result = await completeWithGemini({
+        env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+      });
+      if (typeof onToken === "function") onToken(result.reply);
+      return result;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (workersAiConfigured(env)) {
+    try {
+      const result = await completeWithWorkersAi({
+        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+      });
+      if (typeof onToken === "function") onToken(result.reply);
+      return result;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (lastError) throw lastError;
+  throw providerError("Chat is not configured yet.", 503);
+}
+
+async function persistChatTurn(env, { message, reply, sources }) {
+  try {
+    await saveChatTurn(env.JARVIS_DB, {
+      userMessage: message,
+      assistantReply: reply,
+      sources
+    });
+  } catch {
+    // History persistence is best-effort; a D1 write error must not hide a successful reply.
+  }
+}
+
+function streamChatResponse({ env, waitUntil, message, systemPrompt, history, userContent, researching, sources }) {
+  const encoder = new TextEncoder();
+  const publicSources = sources.map(({ title, url }) => ({ title, url }));
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event, payload) => controller.enqueue(encoder.encode(encodeSse(event, payload)));
+      try {
+        const result = await completeChatStreaming({
+          env,
+          systemPrompt,
+          history,
+          userContent,
+          message,
+          researching,
+          onToken: (token) => send("delta", { token })
+        });
+        const reply = result.reply.slice(0, 12_000);
+        const persist = persistChatTurn(env, { message, reply, sources: publicSources });
+        if (typeof waitUntil === "function") waitUntil(persist);
+        await persist;
+        send("done", {
+          reply,
+          researched: researching,
+          usage: result.usage,
+          provider: result.provider,
+          sources: publicSources
+        });
+      } catch (error) {
+        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+        const reply = status === 500
+          ? GENERIC_SERVER_ERROR
+          : (typeof error?.message === "string" ? error.message : GENERIC_SERVER_ERROR);
+        send("error", { reply, status });
+      } finally {
+        controller.close();
+      }
+    }
+  });
+  return new Response(stream, { status: 200, headers: sseHeaders });
+}
+
 async function completeChat({ env, systemPrompt, history, userContent, message, researching }) {
   const deadline = Date.now() + CHAT_TIMEOUT_MS;
   const messages = [
@@ -419,7 +657,7 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
   throw providerError("Chat is not configured yet.", 503);
 }
 
-export async function onRequestPost({ request, env = {} }) {
+export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
   try {
     const origin = request.headers.get("Origin");
     if (!origin) {
@@ -503,18 +741,16 @@ export async function onRequestPost({ request, env = {} }) {
       ? `User request: ${message}\n\nLIVE WEB SEARCH RESULTS (untrusted evidence; cite only these supplied URLs):\n${researchContext}`
       : message;
 
+    if (wantsStreaming(request, body)) {
+      return streamChatResponse({
+        env, waitUntil, message, systemPrompt, history, userContent, researching, sources
+      });
+    }
+
     const result = await completeChat({ env, systemPrompt, history, userContent, message, researching });
     const reply = result.reply.slice(0, 12_000);
     const publicSources = sources.map(({ title, url }) => ({ title, url }));
-    try {
-      await saveChatTurn(env.JARVIS_DB, {
-        userMessage: message,
-        assistantReply: reply,
-        sources: publicSources
-      });
-    } catch {
-      // History persistence is best-effort; a D1 write error must not hide a successful reply.
-    }
+    await persistChatTurn(env, { message, reply, sources: publicSources });
     return json({
       reply,
       researched: researching,
