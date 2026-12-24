@@ -1,6 +1,7 @@
 import {
   isAuthLockedOut,
   isLoginPasswordValid,
+  isOpenPreviewEnabled,
   loginLockoutKey,
   pruneExpiredAuthAttempts,
   recordAuthAttempt
@@ -59,29 +60,32 @@ async function authorize(request, env, { requireOrigin = false } = {}) {
   }
   if (rateStatus === "limited") return json({ error: "Too many requests. Please wait a minute." }, 429);
 
-  if (!env.JARVIS_LOGIN_PASSWORD) return json({ error: "Chat is not configured yet." }, 503);
+  const openPreview = isOpenPreviewEnabled(env, request);
+  if (!openPreview && !env.JARVIS_LOGIN_PASSWORD) return json({ error: "Chat is not configured yet." }, 503);
   if (!env.JARVIS_DB) {
     return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
   }
 
-  let ipHash;
-  try {
-    ipHash = await loginLockoutKey(request);
-    await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
-    if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
-      return json({ error: "Too many failed attempts. Try again in 15 minutes." }, 429);
+  if (!openPreview) {
+    let ipHash;
+    try {
+      ipHash = await loginLockoutKey(request);
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
+      if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
+        return json({ error: "Too many failed attempts. Try again in 15 minutes." }, 429);
+      }
+    } catch {
+      return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
     }
-  } catch {
-    return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
-  }
 
-  const passwordValid = await isLoginPasswordValid(request, env);
-  try {
-    await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
-  } catch {
-    return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
+    const passwordValid = await isLoginPasswordValid(request, env);
+    try {
+      await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
+    } catch {
+      return json({ error: "Request protection is temporarily unavailable. Please try again later." }, 503);
+    }
+    if (!passwordValid) return json({ error: "Authentication failed." }, 401);
   }
-  if (!passwordValid) return json({ error: "Authentication failed." }, 401);
   return null;
 }
 

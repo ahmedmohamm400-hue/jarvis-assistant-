@@ -153,7 +153,7 @@ test('self-improvement still returns 202 when the audit write fails after a succ
 test('health endpoint returns a minimal healthy status', async () => {
   const response = await onRequestGet();
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.' });
+  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: true });
 });
 
 function dispatchSelfImprove(request, env = {}) {
@@ -205,5 +205,5 @@ test('unsupported health methods return 405 JSON instead of falling through', as
 test('GET /api/health still uses onRequestGet rather than the 405 fallback', async () => {
   const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method: 'GET' }));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.' });
+  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.', authRequired: true });
 });

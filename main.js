@@ -158,6 +158,7 @@ let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
 let loginPassword = '';
+let chatAuthRequired = true;
 let recognition = null;
 let interruptionRecognition = null;
 let interruptionStartTimer = null;
@@ -445,6 +446,11 @@ async function readHistoryResponse(response) {
   try { data = await response.json(); } catch { data = {}; }
   if (response.status === 401) {
     loginPassword = '';
+    if (chatAuthRequired === false) {
+      chatAuthRequired = true;
+      const loginForm = $('login-form');
+      if (loginForm) loginForm.hidden = false;
+    }
     setLoginStatus('Authentication failed. Enter the login password again.');
     $('login-password')?.focus();
   }
@@ -455,8 +461,12 @@ async function readHistoryResponse(response) {
   return data;
 }
 
+function isChatUnlocked() {
+  return Boolean(loginPassword) || chatAuthRequired === false;
+}
+
 async function restoreSavedConversation() {
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     applyLocalConversationFallback();
     return;
   }
@@ -489,6 +499,7 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
   try {
     await clearConversationAfterServerConfirm({
       loginPassword,
+      chatUnlocked: isChatUnlocked(),
       deleteServerHistory: async () => {
         await readHistoryResponse(await fetch('/api/history', {
           method: 'DELETE',
@@ -510,7 +521,7 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
     showToast(error?.message || 'I could not clear the saved conversation history.', 'error');
     return;
   }
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false });
     return;
   }
@@ -655,6 +666,22 @@ function chatAuthHeaders() {
   return loginPassword
     ? { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPassword}` }
     : { 'Content-Type': 'application/json' };
+}
+
+async function syncChatAccessFromHealth() {
+  try {
+    const response = await fetch('/api/health');
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data?.authRequired !== false) return;
+    chatAuthRequired = false;
+    const loginForm = $('login-form');
+    if (loginForm) loginForm.hidden = true;
+    setLoginStatus('Preview chat is unlocked. Loading saved conversation history…');
+    await restoreSavedConversation();
+  } catch {
+    // Fail closed: keep the password form if health cannot confirm an open preview.
+  }
 }
 
 function setLoginStatus(message) {
@@ -910,7 +937,7 @@ async function talk(message) {
     return;
   }
 
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     respond('Please enter the J.A.R.V.I.S. login password before chatting, Sir.', { speak: false });
     $('login-password')?.focus();
     return;
@@ -952,6 +979,11 @@ async function talk(message) {
 
     if (response.status === 401) {
       loginPassword = '';
+      if (chatAuthRequired === false) {
+        chatAuthRequired = true;
+        const loginForm = $('login-form');
+        if (loginForm) loginForm.hidden = false;
+      }
       setLoginStatus('Authentication failed. Enter the login password again.');
       $('login-password')?.focus();
     }
@@ -2205,5 +2237,6 @@ bind('clear-data', 'click', () => {
 });
 
 applyLocalConversationFallback();
+void syncChatAccessFromHealth();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

@@ -10,6 +10,7 @@ A responsive, local-first personal assistant dashboard for Cloudflare Pages.
 - Browser speech input and spoken replies through `window.speechSynthesis`.
 - Password-protected chat using the existing `JARVIS_LOGIN_PASSWORD` login secret. After a successful chat turn, the user message and assistant reply are saved in D1 so the conversation can be read later from another device.
 - Authenticated `GET /api/history` restores that saved conversation in the chat UI after login. Existing browser-only history is imported once.
+- Optional preview-only password bypass for `https://preview.jarvis-assistant-e9l.pages.dev` when `JARVIS_ALLOW_OPEN_PREVIEW=true` is set on the Pages preview environment. Production stays password-protected even if that flag is set. `/lab` self-improvement remains password-protected.
 - 100 searchable, categorised assistant command presets across planning, work, career, research, writing, learning, money, personal organisation, creative work and digital workflows.
 - Local tasks and priorities, finance tracking, saved memories and reminders. The memory vault supports categories, search, editing, pinning, duplicate prevention and relevance-ranked recall while keeping saved memories in this browser.
 - Focus timer with 25/50/90-minute presets and daily session history.
@@ -38,7 +39,8 @@ Set these as Cloudflare Pages secrets, not frontend variables:
 - `GEMINI_API_KEY` — optional free-tier backup. If this secret is missing, chat skips Gemini and continues to Workers AI.
 - `PARALLEL_API_KEY` — first live web research provider.
 - `TAVILY_API_KEY` — optional free-tier search backup (1,000 searches a month). If this secret is missing, Tavily is skipped.
-- `JARVIS_LOGIN_PASSWORD` — required on `/api/chat` and `/api/history`. The dashboard sends it as `Authorization: Bearer <password>`, matching the existing lab login.
+- `JARVIS_LOGIN_PASSWORD` — required on `/api/chat` and `/api/history` in production. The dashboard sends it as `Authorization: Bearer <password>`, matching the existing lab login.
+- `JARVIS_ALLOW_OPEN_PREVIEW` — optional preview-environment flag. Set it to `true` only on the Pages preview environment if `https://preview.jarvis-assistant-e9l.pages.dev` should open chat and history without the in-app password. The server still requires this flag **and** the exact preview hostname. Production (`https://jarvis-assistant-e9l.pages.dev`) ignores the flag and stays fail-closed. Do not put this value in frontend code.
 - `JARVIS_DISPATCH_TOKEN` — required Cloudflare Pages secret for `/api/self-improve`. The Function uses this token as `Authorization: Bearer <token>` when it dispatches the GitHub `self-improve.yml` workflow. Use a fine-grained token scoped to this repository with **Actions: write** only. Do not reuse `JARVIS_GITHUB_TOKEN` or put this value in frontend code.
 
 Bindings:

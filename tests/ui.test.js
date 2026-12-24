@@ -57,6 +57,21 @@ test("saved conversation history is restored after login and shown in the chat U
   assert.doesNotMatch(js, /conversation-log[\s\S]{0,400}innerHTML/);
 });
 
+test("open preview auto-unlocks chat from /api/health without a password", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /async function syncChatAccessFromHealth\(/);
+  assert.match(js, /fetch\('\/api\/health'\)/);
+  assert.match(js, /data\?\.authRequired !== false/);
+  assert.match(js, /chatAuthRequired = false/);
+  assert.match(js, /loginForm\.hidden = true/);
+  assert.match(js, /void syncChatAccessFromHealth\(\)/);
+  assert.match(js, /function isChatUnlocked\(/);
+  assert.match(js, /chatUnlocked: isChatUnlocked\(\)/);
+  assert.match(js, /if \(!isChatUnlocked\(\)\)/);
+  assert.doesNotMatch(js, /loginForm\.style/);
+  assert.equal(html.toLowerCase().includes("<script>"), false);
+});
+
 test("clearing saved history waits for the server delete and keeps local state on failure", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const clearer = js.slice(js.indexOf("async function clearSavedConversation("), js.indexOf("function renderResponse("));

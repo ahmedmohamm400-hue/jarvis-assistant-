@@ -72,3 +72,15 @@ test('locked conversation clears stay local when no login password is present', 
   assert.equal(deleted, false);
   assert.deepEqual(local.messages, []);
 });
+test('open preview conversation clears still delete server history without a password', async () => {
+  const local = { messages: ['keep-me'] };
+  let deleted = false;
+  await clearConversationAfterServerConfirm({
+    loginPassword: '',
+    chatUnlocked: true,
+    deleteServerHistory: async () => { deleted = true; },
+    wipeLocal: () => { local.messages = []; }
+  });
+  assert.equal(deleted, true);
+  assert.deepEqual(local.messages, []);
+});
