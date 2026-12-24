@@ -133,6 +133,7 @@ test("the microphone control interrupts active speech and stays enabled while sp
   assert.match(js, /if \(speechOutputActive\) \{\s+cancelSpeechPlayback\(\)/);
   assert.match(js, /mic\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
   assert.match(js, /stoppingSpeech \? 'Stop speech playback'/);
+  assert.match(js, /interruptVisible = interrupt\?\.hidden === false/);
 });
 
 test("active voice conversations listen for stop commands during speech playback", () => {
@@ -142,6 +143,38 @@ test("active voice conversations listen for stop commands during speech playback
   assert.match(js, /if \(isStopSpeechCommand\(transcript\)\) \{/);
   assert.match(js, /bargeInVoiceSession\(\{ listen: true \}\)/);
   assert.match(js, /scheduleSpeechInterruptionListener\(\)/);
+});
+
+test("interim barge-in listens without submitting, and final speech still starts a new turn", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const listener = js.slice(js.indexOf("function startSpeechInterruptionListener("), js.indexOf("function cancelSpeechPlayback("));
+  assert.match(listener, /looksLikeSpeechEcho\(transcript, spokenEchoSource\(\)\)/);
+  assert.match(listener, /speechResultsAreFinal\(event\.results\)/);
+  assert.match(listener, /shouldAcceptInterimBargeIn\(transcript\)/);
+  assert.match(listener, /bargeInVoiceSession\(\{ listen: true \}\)/);
+  assert.match(listener, /bargeInVoiceSession\(\{ listen: true, prompt: transcript \}\)/);
+});
+
+test("talk ignores stale turns and streamed speech waiters resolve on early pump exit", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  const pump = js.slice(js.indexOf("async function pumpStreamingSpeech("), js.indexOf("function enqueueStreamingSpeech("));
+  assert.match(talk, /if \(turn !== chatTurnGeneration\) return;/);
+  assert.match(talk, /catch \(error\) \{\s+if \(turn !== chatTurnGeneration\) return;\s+chatStreamActive = false;/);
+  assert.match(pump, /speechSentenceQueue\.cancel\(\)/);
+  assert.match(pump, /finally \{[\s\S]*notifyStreamingSpeechWaiters\(\)/);
+});
+
+test("streaming HUD shows a responding cursor and keeps the message field available", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  assert.match(html, /id="chat-interrupt"/);
+  assert.match(js, /setAssistantMode\('responding', 'STREAMING RESPONSE'\)/);
+  assert.match(js, /element\.dataset\.streaming = 'true'/);
+  assert.match(js, /if \(input\) input\.disabled = false/);
+  assert.match(js, /else if \(!speakReplies\) \{\s+setAssistantMode\('responding'\);\s+returnToIdle\(1_100\);/);
+  assert.match(css, /\.response\[data-streaming="true"\]::after/);
+  assert.match(css, /prefers-reduced-motion:reduce\)\{\.response\[data-streaming="true"\]::after\{animation:none/);
 });
 
 test("voice interruption monitoring starts after browser speech begins", () => {

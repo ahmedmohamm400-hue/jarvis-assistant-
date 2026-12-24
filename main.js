@@ -10,10 +10,13 @@ import {
   isStopSpeechCommand,
   JARVIS_SPEECH_PITCH,
   JARVIS_SPEECH_RATE,
+  looksLikeSpeechEcho,
   pickPreferredVoice,
   rankSpeechVoices,
+  shouldAcceptInterimBargeIn,
   SPEECH_CHUNK_PAUSE_MS,
   speechChunkWatchdogMs,
+  speechResultsAreFinal,
   VOICE_PREVIEW_LINE,
   voiceMatchesLanguage
 } from './voice-utils.js';
@@ -622,6 +625,7 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
 function renderResponse(message, sources = []) {
   const element = $('response');
   if (!element) return;
+  delete element.dataset.streaming;
   const text = String(message ?? '');
   element.replaceChildren();
   const linkPattern = /\[([^\]]{1,180})\]\((https:\/\/[^)\s]+)\)/g;
@@ -764,7 +768,7 @@ function responseMediaType(response) {
 }
 
 function parseSseBlock(block) {
-  const lines = String(block || '').split(/\n/);
+  const lines = String(block || '').split(/\r?\n/);
   let event = 'message';
   const dataLines = [];
   for (const line of lines) {
@@ -787,8 +791,8 @@ async function readChatSse(response, onDelta) {
   let donePayload = null;
 
   const consume = (flush = false) => {
-    if (flush && buffer.trim()) buffer += '\n\n';
-    const blocks = buffer.split('\n\n');
+    if (flush && buffer.trim() && !/\r?\n\r?\n$/.test(buffer)) buffer += '\n\n';
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = flush ? '' : (blocks.pop() || '');
     for (const block of blocks) {
       const parsed = parseSseBlock(block);
@@ -814,9 +818,17 @@ async function readChatSse(response, onDelta) {
   return donePayload;
 }
 
+function setStreamingCursor(active) {
+  const element = $('response');
+  if (!element) return;
+  if (active) element.dataset.streaming = 'true';
+  else delete element.dataset.streaming;
+}
+
 function renderStreamingResponse(message) {
   const element = $('response');
   if (!element) return;
+  element.dataset.streaming = 'true';
   element.replaceChildren(document.createTextNode(String(message ?? '')));
 }
 
@@ -840,11 +852,8 @@ function abortActiveChat(reason = 'barge-in') {
   }
 }
 
-function looksLikeSpeechEcho(transcript) {
-  const heard = String(transcript || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-  const spoken = String(streamedReplyText || lastReply || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-  if (!heard || !spoken || heard.length < 8) return false;
-  return spoken.startsWith(heard) || spoken.indexOf(heard) !== -1;
+function spokenEchoSource() {
+  return streamedReplyText || lastReply || '';
 }
 
 async function syncChatAccessFromHealth() {
@@ -932,7 +941,14 @@ function startSpeechInterruptionListener() {
         bargeInVoiceSession({ listen: true });
         return;
       }
-      if (looksLikeSpeechEcho(transcript)) return;
+      if (looksLikeSpeechEcho(transcript, spokenEchoSource())) return;
+      const isFinal = speechResultsAreFinal(event.results);
+      if (!isFinal) {
+        if (!shouldAcceptInterimBargeIn(transcript)) return;
+        setText('voice-transcript', `LIVE TRANSCRIPT · ${transcript}`);
+        bargeInVoiceSession({ listen: true });
+        return;
+      }
       setText('voice-transcript', `LIVE TRANSCRIPT · ${transcript}`);
       bargeInVoiceSession({ listen: true, prompt: transcript });
     };
@@ -976,6 +992,7 @@ function bargeInVoiceSession({ listen = true, prompt = '' } = {}) {
   chatStreamActive = false;
   cancelSpeechPlayback();
   void stopListeningAudioMonitor();
+  setStreamingCursor(false);
   setChatBusy(false);
   if (!voiceSessionActive) {
     setAssistantMode('responding', 'VOICE OUTPUT STOPPED');
@@ -1104,12 +1121,16 @@ function setChatBusy(busy) {
   const input = $('message');
   const send = form?.querySelector('button[type="submit"]');
   const mic = $('mic-button');
+  const interrupt = $('chat-interrupt');
   if (form) form.setAttribute('aria-busy', String(chatPending));
-  if (input) input.disabled = chatPending;
+  if (input) input.disabled = false;
   if (send) {
-    send.disabled = chatPending;
-    send.setAttribute('aria-label', chatPending ? 'J.A.R.V.I.S. is responding' : 'Send message');
+    send.disabled = chatPending && !chatStreamActive;
+    send.setAttribute('aria-label', chatPending
+      ? (chatStreamActive ? 'Interrupt and send a new message' : 'J.A.R.V.I.S. is responding')
+      : 'Send message');
   }
+  if (interrupt) interrupt.hidden = !(chatPending || chatStreamActive || speechOutputActive);
   if (mic) {
     mic.disabled = chatPending && !voiceSessionActive && !speechOutputActive;
     mic.setAttribute('aria-busy', String(chatPending));
@@ -1120,41 +1141,66 @@ async function pumpStreamingSpeech() {
   if (streamingSpeechPump) return;
   streamingSpeechPump = true;
   const generation = speechGeneration;
+  let completed = false;
   try {
     if (!speechSynthesisAvailable()) {
       speechSentenceQueue.cancel();
       return;
     }
     const voices = await loadSpeechVoices();
-    if (generation !== speechGeneration) return;
+    if (generation !== speechGeneration) {
+      speechSentenceQueue.cancel();
+      return;
+    }
     const voice = resolveSpeechVoice(voices);
     updateVoiceReadout(voice);
 
     while (speechSentenceQueue.size) {
-      if (generation !== speechGeneration) return;
+      if (generation !== speechGeneration) {
+        speechSentenceQueue.cancel();
+        return;
+      }
       const sentence = speechSentenceQueue.dequeue();
       const chunks = chunkSpeechText(sentence);
       for (let index = 0; index < chunks.length; index += 1) {
-        if (generation !== speechGeneration) return;
+        if (generation !== speechGeneration) {
+          speechSentenceQueue.cancel();
+          return;
+        }
         const outcome = await playSpeechChunk(chunks[index], generation, voice);
-        if (!outcome?.played) return;
+        if (!outcome?.played) {
+          speechSentenceQueue.cancel();
+          return;
+        }
         if (index < chunks.length - 1) {
           const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
-          if (!continued) return;
+          if (!continued) {
+            speechSentenceQueue.cancel();
+            return;
+          }
         }
       }
       if (speechSentenceQueue.size) {
         const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
-        if (!continued) return;
+        if (!continued) {
+          speechSentenceQueue.cancel();
+          return;
+        }
       }
     }
+    completed = true;
+  } catch (error) {
+    speechSentenceQueue.cancel();
+    console.warn('J.A.R.V.I.S. streamed speech playback failed.', error);
   } finally {
-    if (generation === speechGeneration) streamingSpeechPump = false;
-    if (!streamingSpeechPump && speechSentenceQueue.size === 0) notifyStreamingSpeechWaiters();
+    if (!completed) speechSentenceQueue.cancel();
+    streamingSpeechPump = false;
+    notifyStreamingSpeechWaiters();
     if (generation === speechGeneration && !chatStreamActive && speechSentenceQueue.size === 0) {
       speechOutputActive = false;
       stopSpeechInterruptionListener();
       updateVoiceButton();
+      setChatBusy(chatPending);
       if (!chatPending) setAssistantMode('idle');
     }
   }
@@ -1268,6 +1314,7 @@ async function talk(message) {
       }),
       signal: chatAbortController.signal
     });
+    if (turn !== chatTurnGeneration) return;
 
     const mediaType = responseMediaType(response);
     let data = {};
@@ -1277,6 +1324,7 @@ async function talk(message) {
       } catch {
         throw new Error('The chat service returned an unreadable response.');
       }
+      if (turn !== chatTurnGeneration) return;
     }
 
     if (response.status === 401) {
@@ -1299,18 +1347,30 @@ async function talk(message) {
       streamedReplyText = '';
       speechSentenceQueue.reset();
       streamingSpeechStarted = false;
+      setChatBusy(true);
       if (voiceSessionActive) scheduleSpeechInterruptionListener();
       let sentenceBuffer = '';
+      let sawFirstToken = false;
       const donePayload = await readChatSse(response, (token) => {
+        if (turn !== chatTurnGeneration) return;
+        if (!sawFirstToken) {
+          sawFirstToken = true;
+          const orb = $('assistant-orb');
+          if (orb?.dataset.mode !== 'speaking') {
+            setAssistantMode('responding', 'STREAMING RESPONSE');
+          }
+        }
         streamedReplyText += token;
         sentenceBuffer += token;
         renderStreamingResponse(streamedReplyText);
         sentenceBuffer = consumeStreamingSpeech(sentenceBuffer);
       });
+      if (turn !== chatTurnGeneration) return;
       consumeStreamingSpeech(sentenceBuffer, true);
       data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
     }
 
+    if (turn !== chatTurnGeneration) return;
     const reply = typeof data.reply === 'string' ? data.reply.trim() : streamedReplyText.trim();
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
     updateTokenUsage(data.usage);
@@ -1324,19 +1384,26 @@ async function talk(message) {
     renderConversationLog(savedConversation);
     if (mediaType === 'text/event-stream') {
       lastReply = finalReply;
+      setStreamingCursor(false);
       renderResponse(finalReply, data.sources);
       chatStreamActive = false;
       if (speakReplies && streamingSpeechStarted) {
         if (voiceSessionActive) await finishStreamingSpeech();
         else void finishStreamingSpeech();
+        if (turn !== chatTurnGeneration) return;
+      } else if (!speakReplies) {
+        setAssistantMode('responding');
+        returnToIdle(1_100);
       } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
       else respond(finalReply, { sources: data.sources });
     } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
+    if (turn !== chatTurnGeneration) return;
     chatStreamActive = false;
+    setStreamingCursor(false);
     if (error?.name === 'AbortError') {
-      if (turn !== chatTurnGeneration || chatAbortReason === 'barge-in') return;
+      if (chatAbortReason === 'barge-in') return;
       if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.');
       else respond('The request took too long and was stopped. Please try again.');
     } else {
@@ -1354,6 +1421,7 @@ async function talk(message) {
     if (turn === chatTurnGeneration) {
       chatAbortController = null;
       chatStreamActive = false;
+      setStreamingCursor(false);
       setChatBusy(false);
     }
   }
@@ -1382,6 +1450,22 @@ bind('chat-form', 'submit', (event) => {
   if (!message.trim()) return;
   if (input) input.value = '';
   void talk(message);
+});
+
+bind('chat-interrupt', 'click', () => {
+  void unlockSpeechAudio();
+  if (voiceSessionActive) {
+    bargeInVoiceSession({ listen: true });
+    return;
+  }
+  abortActiveChat('barge-in');
+  chatTurnGeneration += 1;
+  chatStreamActive = false;
+  cancelSpeechPlayback();
+  setStreamingCursor(false);
+  setChatBusy(false);
+  setAssistantMode('responding', 'RESPONSE STOPPED');
+  returnToIdle(1_000);
 });
 
 document.querySelectorAll('[data-prompt]').forEach((button) => {
@@ -1798,10 +1882,13 @@ bind('speak-last', 'click', () => {
 function updateVoiceButton() {
   const button = $('mic-button');
   if (!button) return;
+  const interrupt = $('chat-interrupt');
+  if (interrupt) interrupt.hidden = !(chatPending || chatStreamActive || speechOutputActive);
+  const interruptVisible = interrupt?.hidden === false;
   const stoppingSpeech = speechOutputActive && !voiceSessionActive;
-  const stopping = voiceSessionActive || stoppingSpeech;
+  const stopping = voiceSessionActive || (stoppingSpeech && !interruptVisible);
   setText('mic-button', stopping ? 'STOP' : 'MIC');
-  button.setAttribute('aria-pressed', String(stopping));
+  button.setAttribute('aria-pressed', String(voiceSessionActive || stoppingSpeech));
   button.setAttribute('aria-label', voiceSessionActive
     ? 'Stop voice conversation'
     : stoppingSpeech ? 'Stop speech playback' : 'Start voice conversation');

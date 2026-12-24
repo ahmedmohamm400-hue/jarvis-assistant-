@@ -594,7 +594,9 @@ test("streams Groq tokens as SSE deltas and keeps non-streaming JSON callers wor
   assert.equal(done.data.reply, "Good evening, Sir.");
   assert.equal(done.data.provider, "groq");
   assert.deepEqual(done.data.sources, []);
+  assert.deepEqual(done.data.usage, { promptTokens: 12, completionTokens: 6, totalTokens: 18 });
   assert.equal(streamedBody.stream, true);
+  assert.deepEqual(streamedBody.stream_options, { include_usage: true });
   assert.equal(streamedBody.model, "openai/gpt-oss-120b");
 
   const jsonResponse = await onRequestPost({
@@ -670,7 +672,7 @@ test("falls back to Workers AI SSE deltas after Groq and Gemini fail", async () 
   assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
 });
 
-test("saves the completed streamed turn to D1 before the done event", async () => {
+test("saves the completed streamed turn to D1 when waitUntil is absent", async () => {
   const db = createDb();
   globalThis.fetch = async (_url, options) => {
     assert.equal(JSON.parse(options.body).stream, true);
@@ -749,4 +751,164 @@ test("streaming research still falls back from Parallel to Tavily", async () => 
   const events = await readSseEvents(response);
   assert.deepEqual(calls.slice(0, 2), ["https://eu.parallel.ai/v1/search", "https://api.tavily.com/search"]);
   assert.deepEqual(events.find((item) => item.event === "done").data.sources, [{ title: "Tavily source", url: "https://example.com/tavily" }]);
+});
+
+function groqStreamFromChunks(chunks) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    }
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+test("parses CRLF Groq SSE blocks and flushes a trailing event on EOF", async () => {
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(JSON.parse(options.body).stream, true);
+    return groqStreamFromChunks([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "Good " } }] })}\r\n\r\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "evening, Sir." } }] })}`
+    ]);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env
+  });
+  const events = await readSseEvents(response);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Good ", "evening, Sir."]);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Good evening, Sir.");
+});
+
+test("extracts streamed Groq usage from usage and x_groq.usage payloads", async () => {
+  globalThis.fetch = async () => groqStreamFromChunks([
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "Ready." } }] })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: {} }], x_groq: { usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } } })}\n\n`,
+    "data: [DONE]\n\n"
+  ]);
+  const nested = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env
+  });
+  assert.deepEqual((await readSseEvents(nested)).find((item) => item.event === "done").data.usage, {
+    promptTokens: 9,
+    completionTokens: 3,
+    totalTokens: 12
+  });
+
+  globalThis.fetch = async () => groqStream(["Ready."], { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 });
+  const direct = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env
+  });
+  assert.deepEqual((await readSseEvents(direct)).find((item) => item.event === "done").data.usage, {
+    promptTokens: 4,
+    completionTokens: 2,
+    totalTokens: 6
+  });
+
+  globalThis.fetch = async () => groqStreamFromChunks([
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "Ready." } }] })}\n\n`,
+    "data: [DONE]\n\n"
+  ]);
+  const omitted = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env
+  });
+  assert.equal((await readSseEvents(omitted)).find((item) => item.event === "done").data.usage, null);
+});
+
+test("emits the SSE done event before waitUntil persistence finishes", async () => {
+  const db = createDb();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const originalBatch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    await gate;
+    return originalBatch(statements);
+  };
+  const pending = [];
+  globalThis.fetch = async () => groqStream(["All systems ready, Sir."]);
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Status report.", stream: true }),
+    env: { ...env, JARVIS_DB: db },
+    waitUntil(promise) { pending.push(promise); }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "All systems ready, Sir.");
+  assert.equal(db.messages.length, 0);
+  assert.equal(pending.length, 1);
+  release();
+  await Promise.all(pending);
+  assert.equal(db.messages.length, 2);
+  assert.equal(db.messages[1].content, "All systems ready, Sir.");
+});
+
+test("cancelling the SSE body skips D1 persistence and aborts the upstream Groq reader", async () => {
+  const db = createDb();
+  let upstreamCancelled = false;
+  globalThis.fetch = async (_url, options) => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Partial " } }] })}\n\n`));
+        options.signal.addEventListener("abort", () => {
+          upstreamCancelled = true;
+          try { controller.close(); } catch { /* already closed */ }
+        });
+      },
+      cancel() {
+        upstreamCancelled = true;
+      }
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, JARVIS_DB: db }
+  });
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.match(new TextDecoder().decode(first.value), /Partial /);
+  await reader.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(upstreamCancelled, true);
+  assert.equal(db.messages.length, 0);
+});
+
+test("aborting the chat request signal skips streamed D1 persistence", async () => {
+  const db = createDb();
+  const abort = new AbortController();
+  globalThis.fetch = async (_url, options) => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Partial " } }] })}\n\n`));
+        options.signal.addEventListener("abort", () => {
+          try { controller.close(); } catch { /* already closed */ }
+        });
+      }
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Hello", stream: true }),
+    signal: abort.signal
+  });
+  const response = await onRequestPost({
+    request,
+    env: { ...env, JARVIS_DB: db }
+  });
+  const reader = response.body.getReader();
+  await reader.read();
+  abort.abort();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(db.messages.length, 0);
 });

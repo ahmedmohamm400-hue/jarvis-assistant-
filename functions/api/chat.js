@@ -410,12 +410,14 @@ function groqDeltaToken(payload) {
   return typeof message === "string" ? message : "";
 }
 
-function parseSseBlocks(buffer) {
-  const blocks = String(buffer || "").split(/\n\n/);
-  const rest = blocks.pop() || "";
+function parseSseBlocks(buffer, flush = false) {
+  const source = String(buffer || "");
+  const blocks = source.split(/\r?\n\r?\n/);
+  const rest = flush ? "" : (blocks.pop() || "");
+  if (flush && blocks.length === 0 && source.trim()) blocks.push(source);
   const events = [];
   for (const block of blocks) {
-    const data = block.split(/\n/)
+    const data = block.split(/\r?\n/)
       .filter((line) => line.startsWith("data:"))
       .map((line) => line.slice(5).trimStart())
       .join("\n");
@@ -424,13 +426,59 @@ function parseSseBlocks(buffer) {
   return { events, rest };
 }
 
-async function streamWithGroq({ env, messages, message, researching, timeoutMs, deadline, onToken }) {
+function cancelledStreamError() {
+  const error = new Error("The chat stream was cancelled.");
+  error.name = "AbortError";
+  error.cancelled = true;
+  error.statusCode = 499;
+  return error;
+}
+
+function streamUsage(payload) {
+  return cleanUsage(payload?.usage || payload?.x_groq?.usage);
+}
+
+async function streamWithGroq({ env, messages, message, researching, timeoutMs, deadline, onToken, signal }) {
   if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  if (signal?.aborted) throw cancelledStreamError();
   const controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = null;
   let producedTokens = false;
   let reply = "";
   let usage = null;
+  let reader = null;
+
+  const abortUpstream = () => {
+    controller.abort();
+    if (reader) {
+      try { reader.cancel(); } catch { /* reader may already be closed */ }
+    }
+  };
+  if (signal) signal.addEventListener("abort", abortUpstream, { once: true });
+
+  const armTimer = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(abortUpstream, Math.max(0, ms));
+  };
+  armTimer(timeoutMs);
+
+  const consumeEvents = (events) => {
+    for (const data of events) {
+      if (data === "[DONE]") continue;
+      let payload;
+      try { payload = JSON.parse(data); }
+      catch { continue; }
+      usage = streamUsage(payload) || usage;
+      const token = groqDeltaToken(payload);
+      if (!token) continue;
+      if (!producedTokens) {
+        producedTokens = true;
+        armTimer(remainingMs(deadline));
+      }
+      reply += token;
+      if (typeof onToken === "function") onToken(token);
+    }
+  };
 
   try {
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -441,6 +489,7 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
         max_completion_tokens: MAX_COMPLETION_TOKENS,
         reasoning_effort: needsDeepReasoning(message, researching) ? "high" : "medium",
         stream: true,
+        stream_options: { include_usage: true },
         messages
       }),
       signal: controller.signal
@@ -453,43 +502,37 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
     }
     if (!response.body) throw providerError("The AI service returned an empty response. Please try again.");
 
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const decoder = new TextDecoder();
     let sseBuffer = "";
 
     while (true) {
+      if (signal?.aborted) throw cancelledStreamError();
       if (remainingMs(deadline) < 1) {
         controller.abort();
+        if (reader) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+        }
         if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
         break;
       }
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        sseBuffer += decoder.decode();
+        consumeEvents(parseSseBlocks(sseBuffer, true).events);
+        break;
+      }
       sseBuffer += decoder.decode(value, { stream: true });
       const parsed = parseSseBlocks(sseBuffer);
       sseBuffer = parsed.rest;
-      for (const data of parsed.events) {
-        if (data === "[DONE]") continue;
-        let payload;
-        try { payload = JSON.parse(data); }
-        catch { continue; }
-        usage = cleanUsage(payload?.usage) || usage;
-        const token = groqDeltaToken(payload);
-        if (!token) continue;
-        if (!producedTokens) {
-          producedTokens = true;
-          clearTimeout(timer);
-          timer = null;
-        }
-        reply += token;
-        if (typeof onToken === "function") onToken(token);
-      }
+      consumeEvents(parsed.events);
     }
 
     const trimmed = reply.trim();
     if (!trimmed) throw providerError("The AI service returned an empty response. Please try again.");
     return { reply: trimmed, usage, provider: "groq" };
   } catch (error) {
+    if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
     if (error?.name === "AbortError") {
       if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "groq" };
       throw timeoutError("The AI service took too long to respond. Please try again.");
@@ -501,10 +544,14 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
     throw error;
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", abortUpstream);
+    if (reader) {
+      try { reader.releaseLock(); } catch { /* cancelled readers cannot always release */ }
+    }
   }
 }
 
-async function completeChatStreaming({ env, systemPrompt, history, userContent, message, researching, onToken }) {
+async function completeChatStreaming({ env, systemPrompt, history, userContent, message, researching, onToken, signal }) {
   const deadline = Date.now() + CHAT_TIMEOUT_MS;
   const messages = [
     { role: "system", content: systemPrompt },
@@ -512,6 +559,8 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
     { role: "user", content: userContent }
   ];
   let lastError = null;
+
+  if (signal?.aborted) throw cancelledStreamError();
 
   if (env.GROQ_API_KEY) {
     try {
@@ -522,9 +571,11 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
         researching,
         timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS),
         deadline,
-        onToken
+        onToken,
+        signal
       });
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error;
       if (error?.producedTokens && error.partialReply) {
         return { reply: error.partialReply, usage: null, provider: "groq" };
       }
@@ -533,26 +584,34 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
     }
   }
 
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (env.GEMINI_API_KEY) {
     try {
       const result = await completeWithGemini({
         env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
       });
+      if (signal?.aborted) throw cancelledStreamError();
       if (typeof onToken === "function") onToken(result.reply);
       return result;
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
+
+  if (signal?.aborted) throw cancelledStreamError();
 
   if (workersAiConfigured(env)) {
     try {
       const result = await completeWithWorkersAi({
         env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
       });
+      if (signal?.aborted) throw cancelledStreamError();
       if (typeof onToken === "function") onToken(result.reply);
       return result;
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
@@ -573,12 +632,29 @@ async function persistChatTurn(env, { message, reply, sources }) {
   }
 }
 
-function streamChatResponse({ env, waitUntil, message, systemPrompt, history, userContent, researching, sources }) {
+function streamChatResponse({ env, waitUntil, request, message, systemPrompt, history, userContent, researching, sources }) {
   const encoder = new TextEncoder();
   const publicSources = sources.map(({ title, url }) => ({ title, url }));
+  const upstream = new AbortController();
+  let cancelled = false;
+  const requestSignal = request?.signal;
+
+  const abortUpstream = () => {
+    cancelled = true;
+    if (!upstream.signal.aborted) upstream.abort();
+  };
+
+  if (requestSignal) {
+    if (requestSignal.aborted) abortUpstream();
+    else requestSignal.addEventListener("abort", abortUpstream, { once: true });
+  }
+
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (event, payload) => controller.enqueue(encoder.encode(encodeSse(event, payload)));
+      const send = (event, payload) => {
+        if (cancelled) return;
+        controller.enqueue(encoder.encode(encodeSse(event, payload)));
+      };
       try {
         const result = await completeChatStreaming({
           env,
@@ -587,12 +663,11 @@ function streamChatResponse({ env, waitUntil, message, systemPrompt, history, us
           userContent,
           message,
           researching,
+          signal: upstream.signal,
           onToken: (token) => send("delta", { token })
         });
+        if (cancelled || requestSignal?.aborted) return;
         const reply = result.reply.slice(0, 12_000);
-        const persist = persistChatTurn(env, { message, reply, sources: publicSources });
-        if (typeof waitUntil === "function") waitUntil(persist);
-        await persist;
         send("done", {
           reply,
           researched: researching,
@@ -600,15 +675,23 @@ function streamChatResponse({ env, waitUntil, message, systemPrompt, history, us
           provider: result.provider,
           sources: publicSources
         });
+        const persist = persistChatTurn(env, { message, reply, sources: publicSources });
+        if (typeof waitUntil === "function") waitUntil(persist);
+        else await persist;
       } catch (error) {
+        if (cancelled || requestSignal?.aborted || error?.cancelled) return;
         const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
         const reply = status === 500
           ? GENERIC_SERVER_ERROR
           : (typeof error?.message === "string" ? error.message : GENERIC_SERVER_ERROR);
         send("error", { reply, status });
       } finally {
-        controller.close();
+        if (requestSignal) requestSignal.removeEventListener("abort", abortUpstream);
+        try { controller.close(); } catch { /* cancelled streams are already closed */ }
       }
+    },
+    cancel() {
+      abortUpstream();
     }
   });
   return new Response(stream, { status: 200, headers: sseHeaders });
@@ -743,7 +826,7 @@ export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
 
     if (wantsStreaming(request, body)) {
       return streamChatResponse({
-        env, waitUntil, message, systemPrompt, history, userContent, researching, sources
+        env, waitUntil, request, message, systemPrompt, history, userContent, researching, sources
       });
     }
 
