@@ -1,5 +1,11 @@
 /** Small, bounded local conversation context for the chat API. */
 export const MAX_CONVERSATION_MESSAGES = 8;
+export const MAX_SAVED_CONVERSATION_ENTRIES = 100;
+
+export function capSavedConversation(messages) {
+  if (!Array.isArray(messages)) return [];
+  return messages.slice(-MAX_SAVED_CONVERSATION_ENTRIES);
+}
 const MAX_MESSAGE_CHARS = 1_000;
 export function cleanConversationHistory(value) {
   if (!Array.isArray(value)) return [];

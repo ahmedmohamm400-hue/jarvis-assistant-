@@ -57,6 +57,13 @@ test("rate limiter prunes expired rows without dropping the current window", asy
   assert.equal(db.rateLimits.size, 1);
 });
 
+test("rate limiter still allows a request when expiry pruning throws", async () => {
+  const db = createD1Mock({ failPrune: true });
+  const env = { JARVIS_DB: db };
+  assert.equal(await getRateLimitStatus({ request, env, random: () => 0 }, "chat"), "ok");
+  assert.equal(db.rateLimits.size, 1);
+});
+
 test("rate limiter samples global expiry pruning instead of running it on every request", async () => {
   assert.equal(RATE_LIMIT_PRUNE_SAMPLE_RATE, 0.1);
   assert.equal(shouldSampleRateLimitPrune(() => 0.09), true);

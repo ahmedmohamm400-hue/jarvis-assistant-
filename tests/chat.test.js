@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { onRequest, onRequestPost } from "../functions/api/chat.js";
+import { buildSearchQueries, onRequest, onRequestPost } from "../functions/api/chat.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const originalFetch = globalThis.fetch;
@@ -273,6 +273,31 @@ test("falls through from Gemini to Workers AI after Groq fails", async () => {
   assert.equal(payload.provider, "workers-ai");
   assert.equal(payload.reply, "Final fallback.");
   assert.equal(calls.length, 2);
+});
+
+test("search queries keep two-character tokens such as AI, JS and EU", () => {
+  const queries = buildSearchQueries("Please look up current AI JS EU news");
+  const joined = queries.join(" ");
+  assert.match(joined, /\bai\b/);
+  assert.match(joined, /\bjs\b/);
+  assert.match(joined, /\beu\b/);
+  assert.equal(queries[0].split(/\s+/).includes("ai"), true);
+});
+
+test("search queries keep a single meaningful word as the primary query", () => {
+  const queries = buildSearchQueries("Search AI");
+  assert.equal(queries[0], "ai");
+  assert.equal(queries.includes("ai official sources"), true);
+});
+
+test("search queries still drop two-character English stop words", () => {
+  const queries = buildSearchQueries("What is it to look up the weather in the UK");
+  const tokens = queries.join(" ").split(/\s+/);
+  for (const stop of ["is", "it", "to", "in", "the"]) {
+    assert.equal(tokens.includes(stop), false);
+  }
+  assert.equal(tokens.includes("uk"), true);
+  assert.equal(tokens.includes("weather"), true);
 });
 
 test("research mode recognises natural wording and only returns HTTPS sources", async () => {

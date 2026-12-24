@@ -7,6 +7,7 @@ import { validatePatchEnvelope, validateAddedLines } from '../self-improve-polic
 export const SOURCE_PATHS = ['index.html', 'main.js', 'commands.js', 'voice-utils.js', 'memory-utils.js', 'style.css'];
 export const MAX_FILE_CONTEXT_CHARS = 24_000;
 export const MAX_TOTAL_CONTEXT_CHARS = 64_000;
+export const MIN_FILE_CONTEXT_CHARS = 2_048;
 const HEADER_LINE_LIMIT = 40;
 const TAIL_LINE_LIMIT = 48;
 const MATCH_RADIUS = 14;
@@ -39,21 +40,6 @@ function markRange(selected, from, to) {
   const start = Math.max(0, from);
   const end = Math.min(selected.length - 1, to);
   for (let index = start; index <= end; index += 1) selected[index] = true;
-}
-
-function collectSelectedRanges(selected) {
-  const ranges = [];
-  let index = 0;
-  while (index < selected.length) {
-    if (!selected[index]) {
-      index += 1;
-      continue;
-    }
-    const start = index;
-    while (index < selected.length && selected[index]) index += 1;
-    ranges.push({ start, end: index - 1 });
-  }
-  return ranges;
 }
 
 function formatNumberedRange(lines, start, end) {
@@ -128,15 +114,105 @@ export function selectRelevantSourceContext(source, request, maxChars = MAX_FILE
   return fillByPriority(lines, ranges, budget);
 }
 
+function countTermHits(haystack, term) {
+  if (!term) return 0;
+  let hits = 0;
+  let from = 0;
+  while (hits < 24) {
+    const at = haystack.indexOf(term, from);
+    if (at < 0) break;
+    hits += 1;
+    from = at + term.length;
+  }
+  return hits;
+}
+
+export function scoreSourceRelevance(path, raw, request) {
+  const terms = extractImprovementTerms(request);
+  const haystack = `${path}\n${raw}`.toLowerCase();
+  if (!terms.length) return 1;
+  let score = 1;
+  for (const term of terms) score += countTermHits(haystack, term);
+  return score;
+}
+
+function fileContextFloor(fileCount, totalBudget, fileBudget) {
+  if (fileCount <= 0 || totalBudget <= 0 || fileBudget <= 0) return 0;
+  const equalShare = Math.max(1, Math.floor(totalBudget / fileCount));
+  return Math.min(fileBudget, Math.max(1, Math.min(MIN_FILE_CONTEXT_CHARS, equalShare)));
+}
+
+function allocateWeightedBudgets(entries, totalBudget, fileBudget) {
+  const budgets = new Map(entries.map((entry) => [entry.path, 0]));
+  if (!entries.length || totalBudget <= 0 || fileBudget <= 0) return budgets;
+
+  const floor = fileContextFloor(entries.length, totalBudget, fileBudget);
+  let remaining = totalBudget;
+
+  for (const entry of entries) {
+    const grant = Math.min(floor, entry.size, fileBudget, remaining);
+    budgets.set(entry.path, grant);
+    remaining -= grant;
+  }
+
+  const ranked = entries
+    .map((entry, index) => ({ ...entry, index }))
+    .sort((left, right) => right.score - left.score || left.index - right.index);
+
+  while (remaining > 0) {
+    const eligible = ranked.filter((entry) => budgets.get(entry.path) < Math.min(entry.size, fileBudget));
+    if (!eligible.length) break;
+    const weightSum = eligible.reduce((sum, entry) => sum + entry.score, 0) || eligible.length;
+    let granted = 0;
+    for (const entry of eligible) {
+      const current = budgets.get(entry.path);
+      const capacity = Math.min(entry.size, fileBudget) - current;
+      if (capacity <= 0) continue;
+      const share = Math.max(1, Math.floor((remaining * entry.score) / weightSum));
+      const grant = Math.min(share, capacity, remaining - granted);
+      if (grant <= 0) continue;
+      budgets.set(entry.path, current + grant);
+      granted += grant;
+      if (granted >= remaining) break;
+    }
+    if (granted <= 0) {
+      const entry = eligible[0];
+      budgets.set(entry.path, budgets.get(entry.path) + 1);
+      remaining -= 1;
+      continue;
+    }
+    remaining -= granted;
+  }
+
+  return budgets;
+}
+
 export function buildSourceContext(files, request, totalBudget = MAX_TOTAL_CONTEXT_CHARS, fileBudget = MAX_FILE_CONTEXT_CHARS) {
   const source = {};
-  let remaining = Math.max(0, Math.trunc(Number(totalBudget) || 0));
+  const total = Math.max(0, Math.trunc(Number(totalBudget) || 0));
   const perFile = Math.max(0, Math.trunc(Number(fileBudget) || 0));
+  const entries = [];
+
   for (const [path, raw] of files) {
-    if (remaining <= 0) break;
-    const chunk = selectRelevantSourceContext(raw, request, Math.min(perFile, remaining));
-    source[path] = chunk;
-    remaining -= chunk.length;
+    const text = String(raw ?? '');
+    entries.push({
+      path,
+      raw: text,
+      size: text.length,
+      score: scoreSourceRelevance(path, text, request)
+    });
+  }
+
+  const rankedForAllocation = [...entries].sort((left, right) => right.score - left.score);
+  const budgets = allocateWeightedBudgets(
+    rankedForAllocation.filter((entry) => entry.size > 0),
+    total,
+    perFile
+  );
+
+  for (const entry of entries) {
+    const budget = budgets.get(entry.path) || 0;
+    source[entry.path] = budget > 0 ? selectRelevantSourceContext(entry.raw, request, budget) : '';
   }
   return source;
 }

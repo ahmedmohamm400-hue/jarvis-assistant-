@@ -18,6 +18,7 @@ import {
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import {
   appendConversationTurn,
+  capSavedConversation,
   cleanConversationHistory,
   clearConversationAfterServerConfirm,
   HISTORY_IMPORTED_STORAGE_KEY,
@@ -426,7 +427,7 @@ function renderConversationLog(messages) {
 }
 
 function applySavedConversation(messages) {
-  savedConversation = Array.isArray(messages) ? messages : [];
+  savedConversation = capSavedConversation(messages);
   conversationHistory = historyFromSaved(savedConversation);
   storage.set('conversationHistory', conversationHistory);
   renderConversationLog(savedConversation);
@@ -437,8 +438,8 @@ function applySavedConversation(messages) {
 function applyLocalConversationFallback() {
   const localHistory = localConversationMessages();
   conversationHistory = cleanConversationHistory(localHistory);
-  savedConversation = localHistory;
-  renderConversationLog(localHistory);
+  savedConversation = capSavedConversation(localHistory);
+  renderConversationLog(savedConversation);
 }
 
 async function readHistoryResponse(response) {
@@ -1002,11 +1003,11 @@ async function talk(message) {
     updateTokenUsage(data.usage);
     conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
     storage.set('conversationHistory', conversationHistory);
-    savedConversation = [
+    savedConversation = capSavedConversation([
       ...savedConversation,
       { role: 'user', content: prompt },
       { role: 'assistant', content: finalReply, sources: data.sources }
-    ];
+    ]);
     renderConversationLog(savedConversation);
     if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
