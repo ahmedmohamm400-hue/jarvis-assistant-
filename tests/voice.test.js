@@ -127,6 +127,8 @@ test("ranks matching-language voices for the non-English output dropdown", () =>
   assert.equal(rankSpeechVoices(voices, "en-GB")[0].lang.startsWith("en"), true);
   assert.equal(voiceMatchesLanguage({ name: "Google Deutsch", lang: "de-DE" }, "de-DE"), true);
   assert.equal(voiceMatchesLanguage({ name: "Daniel", lang: "en-GB" }, "de-DE"), false);
+  assert.equal(voiceMatchesLanguage({ name: "Anna", lang: "de-DE" }, "en-GB"), false);
+  assert.equal(voiceMatchesLanguage({ name: "Samantha", lang: "en-US" }, "en-GB"), true);
 });
 
 test("uses a composed speech rate and pitch rather than the browser defaults", () => {

@@ -486,7 +486,7 @@ function resolveSpeechVoice(voices) {
   const list = Array.isArray(voices) ? voices : [];
   if (voiceName) {
     const selected = list.find((voice) => voice?.name === voiceName);
-    if (selected && (String(voiceLanguage).toLowerCase().startsWith('en') || voiceMatchesLanguage(selected, voiceLanguage))) {
+    if (selected && voiceMatchesLanguage(selected, voiceLanguage)) {
       return selected;
     }
   }

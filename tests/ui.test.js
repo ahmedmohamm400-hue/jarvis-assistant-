@@ -249,6 +249,6 @@ test("non-English voice dropdown and readout follow the selected language", () =
   assert.match(populate, /select\.disabled = true/);
   assert.match(populate, /Auto · best matching voice/);
   assert.match(readout, /resolved\?\.name \|\| \(english \? \(voiceName \|\| 'AUTO'\) : 'AUTO'\)/);
-  assert.match(js, /voiceMatchesLanguage\(selected, voiceLanguage\)/);
+  assert.match(js, /if \(selected && voiceMatchesLanguage\(selected, voiceLanguage\)\)/);
   assert.match(js, /populateVoiceSelect\(\);\s+updateVoiceReadout\(\);/);
 });
