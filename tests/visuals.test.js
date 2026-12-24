@@ -8,6 +8,7 @@ const orb = readFileSync(new URL("../orb.js", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
 const labHtml = readFileSync(new URL("../public/lab.html", import.meta.url), "utf8");
 const labCss = readFileSync(new URL("../public/lab.css", import.meta.url), "utf8");
+const labJs = readFileSync(new URL("../public/lab.js", import.meta.url), "utf8");
 
 test("light theme overrides cover navigation, labels, forms, voice controls and HUD colours", () => {
   for (const selector of [
@@ -41,6 +42,29 @@ test("lab stylesheet stays CSP-safe and the lab page has no inline styles or scr
   assert.equal(/<script(?![^>]*\ssrc=)/i.test(labHtml), false);
   assert.doesNotMatch(labCss, /@import|url\(|expression\(|javascript:/i);
   assert.doesNotMatch(labHtml, /unsafe-inline/);
+  assert.doesNotMatch(labJs, /style\s*=/);
+  assert.doesNotMatch(labJs, /\.style\b/);
+  assert.doesNotMatch(labJs, /innerHTML|insertAdjacentHTML|document\.write/);
+});
+
+test("lab light theme covers the shell, copy, forms and actions", () => {
+  for (const selector of [
+    "html[data-theme=light]",
+    "body[data-theme=light]",
+    "html[data-theme=light] .lab-shell",
+    "html[data-theme=light] .lab-kicker",
+    "html[data-theme=light] .lab-copy",
+    "html[data-theme=light] .lab-status",
+    "html[data-theme=light] .lab-back",
+    "html[data-theme=light] textarea",
+    "html[data-theme=light] input",
+    "html[data-theme=light] button",
+    "html[data-theme=light] h1"
+  ]) {
+    assert.match(labCss, new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `Missing lab light-theme override for ${selector}`);
+  }
+  assert.match(labCss, /html\[data-theme=light\][^{]*\{[^}]*--text:\s*#102333/);
+  assert.match(labCss, /html\[data-theme=light\][^{]*\{[^}]*--muted:\s*#2f4a5e/);
 });
 
 test("HUD labels are raised for desktop and mobile readability", () => {
@@ -68,7 +92,12 @@ test("canvas orb hides leftover plasma and draws a JARVIS HUD", () => {
 
 test("command centre stays active at the top of the desktop dashboard", () => {
   assert.match(main, /window\.scrollY < 80/);
-  assert.match(main, /#command-centre/);
+  assert.match(main, /window\.innerWidth > 760/);
+  assert.match(main, /setDesktopNavActive\('command-centre'\)/);
+  assert.match(main, /function activateCommandCentreAtTop\(/);
+  assert.match(main, /window\.addEventListener\('scroll', onDesktopNavScroll, \{ passive: true \}\)/);
+  assert.match(main, /requestAnimationFrame/);
+  assert.equal([...main.matchAll(/addEventListener\('scroll'/g)].length, 1);
 });
 
 test("sidebar navigation uses a distinct icon for every item", () => {

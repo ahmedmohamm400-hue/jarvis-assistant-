@@ -2161,18 +2161,35 @@ setMobileNavigation(false);
 setMobileView('command-centre');
 
 /* Keep sidebar state aligned with the section currently in view. */
+const desktopNavLinks = [...document.querySelectorAll('.side-nav a[href^="#"]')];
+function setDesktopNavActive(targetId) {
+  desktopNavLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${targetId}`));
+}
+function activateCommandCentreAtTop() {
+  if (window.innerWidth > 760 && window.scrollY < 80) {
+    setDesktopNavActive('command-centre');
+    return true;
+  }
+  return false;
+}
+let desktopNavScrollFrame = 0;
+function onDesktopNavScroll() {
+  if (desktopNavScrollFrame) return;
+  desktopNavScrollFrame = window.requestAnimationFrame(() => {
+    desktopNavScrollFrame = 0;
+    activateCommandCentreAtTop();
+  });
+}
+window.addEventListener('scroll', onDesktopNavScroll, { passive: true });
+activateCommandCentreAtTop();
 if ('IntersectionObserver' in window) {
-  const navLinks = [...document.querySelectorAll('.side-nav a[href^="#"]')];
-  const targets = navLinks.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+  const targets = desktopNavLinks.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
   const observer = new IntersectionObserver((entries) => {
     if (window.innerWidth <= 760) return;
-    if (window.scrollY < 80) {
-      navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === '#command-centre'));
-      return;
-    }
+    if (activateCommandCentreAtTop()) return;
     const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
     if (!visible) return;
-    navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${visible.target.id}`));
+    setDesktopNavActive(visible.target.id);
   }, { rootMargin: '-20% 0px -65% 0px', threshold: [0, .15, .35] });
   targets.forEach((target) => observer.observe(target));
 }
