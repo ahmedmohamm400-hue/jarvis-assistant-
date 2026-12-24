@@ -7,6 +7,9 @@ import {
   extractCompletedSentences,
   getSpeechTranscript,
   isStopSpeechCommand,
+  looksLikeSpeechEcho,
+  shouldAcceptInterimBargeIn,
+  speechResultsAreFinal,
   JARVIS_SPEECH_PITCH,
   JARVIS_SPEECH_RATE,
   pickPreferredEnglishVoice,
@@ -284,7 +287,29 @@ test("recognizes direct speech interruption commands without matching ordinary c
   assert.equal(isStopSpeechCommand("That's enough"), true);
   assert.equal(isStopSpeechCommand("Please stop the timer"), false);
   assert.equal(isStopSpeechCommand("I can't stop thinking about it"), false);
+  assert.equal(isStopSpeechCommand("Hold on"), true);
+  assert.equal(isStopSpeechCommand("Cancel."), true);
   assert.equal(isStopSpeechCommand(""), false);
+});
+
+test("filters short spoken phrases as speaker echo against the active sentence", () => {
+  const spoken = "Right away, Sir. Indeed, all systems are ready.";
+  assert.equal(looksLikeSpeechEcho("Sir", spoken), true);
+  assert.equal(looksLikeSpeechEcho("Indeed", spoken), true);
+  assert.equal(looksLikeSpeechEcho("Right away", spoken), true);
+  assert.equal(looksLikeSpeechEcho("Right away, Sir.", spoken), true);
+  assert.equal(looksLikeSpeechEcho("What is the weather", spoken), false);
+  assert.equal(looksLikeSpeechEcho("Sir", ""), false);
+});
+
+test("accepts interim barge-in only for stop commands or a real phrase", () => {
+  assert.equal(shouldAcceptInterimBargeIn("stop"), true);
+  assert.equal(shouldAcceptInterimBargeIn("hold on"), true);
+  assert.equal(shouldAcceptInterimBargeIn("what time"), true);
+  assert.equal(shouldAcceptInterimBargeIn("uh"), false);
+  assert.equal(shouldAcceptInterimBargeIn("a"), false);
+  assert.equal(speechResultsAreFinal([{ isFinal: false }, { isFinal: true }]), true);
+  assert.equal(speechResultsAreFinal([{ isFinal: false }]), false);
 });
 
 test("extracts completed sentences incrementally from streamed tokens", () => {

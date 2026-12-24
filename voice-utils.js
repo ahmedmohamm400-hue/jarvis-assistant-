@@ -490,5 +490,46 @@ export function isStopSpeechCommand(transcript) {
     .trim()
     .replace(/^(?:(?:hey|okay|ok) )?jarvis /, '');
 
-  return /^(?:please )?(?:stop|stop talking|stop speaking|be quiet|quiet|pause|cancel|that's enough|thats enough|enough)(?: please)?$/.test(normalized);
+  return /^(?:please )?(?:stop|stop talking|stop speaking|be quiet|quiet|pause|cancel|hold on|holdon|that's enough|thats enough|enough)(?: please)?$/.test(normalized);
+}
+
+function normalizeSpeechCompare(value) {
+  return String(value ?? '')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** True when heard speech is speaker bleed from the active spoken sentence, including short phrases. */
+export function looksLikeSpeechEcho(transcript, spokenText) {
+  const heard = normalizeSpeechCompare(transcript);
+  const spoken = normalizeSpeechCompare(spokenText);
+  if (!heard || !spoken) return false;
+  if (spoken === heard || spoken.startsWith(`${heard} `) || spoken.endsWith(` ${heard}`) || spoken.includes(` ${heard} `)) {
+    return true;
+  }
+  if (heard.length >= 8 && spoken.includes(heard)) return true;
+  const heardTokens = heard.split(' ').filter(Boolean);
+  if (!heardTokens.length || heardTokens.length > 4) return false;
+  const spokenTokens = spoken.split(' ').filter(Boolean);
+  if (heardTokens.length === 1) return spokenTokens.includes(heardTokens[0]);
+  for (let index = 0; index <= spokenTokens.length - heardTokens.length; index += 1) {
+    if (heardTokens.every((token, offset) => spokenTokens[index + offset] === token)) return true;
+  }
+  return false;
+}
+
+/** Interim barge-in needs a real phrase, not a one-syllable blip, unless it is a stop command. */
+export function shouldAcceptInterimBargeIn(transcript) {
+  if (isStopSpeechCommand(transcript)) return true;
+  const heard = normalizeSpeechCompare(transcript);
+  if (!heard) return false;
+  const tokens = heard.split(' ').filter(Boolean);
+  return tokens.length >= 2 || heard.length >= 8;
+}
+
+export function speechResultsAreFinal(results) {
+  if (!results || typeof results.length !== 'number' || results.length < 1) return false;
+  return results[results.length - 1]?.isFinal === true;
 }
