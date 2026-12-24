@@ -15,10 +15,19 @@ const WORKFLOW_FILE = 'self-improve.yml';
 const MAX_REQUEST_CHARS = 2_000;
 const DISPATCH_TIMEOUT_MS = 15_000;
 const DISPATCH_CAP = 3;
+const GLOBAL_DISPATCH_CAP = 10;
+const GLOBAL_DISPATCH_KEY = 'self-improve-global:daily';
+const GLOBAL_DISPATCH_RETRY_AFTER_SECONDS = 86_400;
 
-const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
+const json = (payload, status = 200, extraHeaders = {}) => new Response(JSON.stringify(payload), {
   status,
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
+  headers: {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, max-age=0',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    ...extraHeaders
+  }
 });
 
 export function onRequest() {
@@ -37,6 +46,13 @@ async function countRecentSuccessfulAuth(db, ipHash) {
   const row = await db.prepare(
     "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-10 minutes')"
   ).bind(ipHash).first();
+  return Number(row?.total || 0);
+}
+
+async function countRecentGlobalDispatches(db) {
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-1 day')"
+  ).bind(GLOBAL_DISPATCH_KEY).first();
   return Number(row?.total || 0);
 }
 
@@ -122,6 +138,20 @@ export async function onRequestPost({ request, env = {} }) {
       if (await countRecentSuccessfulAuth(env.JARVIS_DB, quotaKey) > DISPATCH_CAP) {
         return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
       }
+    } catch {
+      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
+    }
+
+    try {
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, GLOBAL_DISPATCH_KEY);
+      if (await countRecentGlobalDispatches(env.JARVIS_DB) >= GLOBAL_DISPATCH_CAP) {
+        return json(
+          { error: 'Self-improvement is limited to 10 requests per 24 hours across all clients.' },
+          429,
+          { 'Retry-After': String(GLOBAL_DISPATCH_RETRY_AFTER_SECONDS) }
+        );
+      }
+      await recordAuthAttempt(env.JARVIS_DB, GLOBAL_DISPATCH_KEY, true);
     } catch {
       return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
     }

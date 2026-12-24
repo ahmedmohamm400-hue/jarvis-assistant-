@@ -165,7 +165,7 @@ export function createD1Mock({ fail = false, failHistoryWrites = false, failPrun
             }
             if (statement.includes('FROM auth_attempts') && statement.includes('succeeded = 1')) {
               const ipHash = bound[0];
-              const cutoff = minutesAgoIso(10);
+              const cutoff = minutesAgoIso(statement.includes("-1 day") ? 24 * 60 : 10);
               const total = authAttempts.filter((row) => row.ip_hash === ipHash && row.succeeded === 1 && row.attempted_at >= cutoff).length;
               return { total };
             }

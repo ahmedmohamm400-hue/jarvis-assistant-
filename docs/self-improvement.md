@@ -30,6 +30,7 @@ Do not put passwords, API keys, personal records or other secrets in an improvem
 
 - This is full autonomy inside a deliberately narrow application-code boundary, not arbitrary shell access or unrestricted self-modification.
 - The current implementation is disabled until all required secrets and bindings are configured. Missing configuration returns HTTP 503; no workflow is dispatched.
+- Each client IP may dispatch three self-improvement workflows per 10 minutes. Across all clients, D1 also caps dispatches at 10 per 24 hours. Malformed requests do not consume the global daily cap.
 - A person reviews and merges. Production deploys only by manual workflow run.
 - The workflow does not modify its own workflow, security/authentication code, backend API handlers, package manifests or lockfile.
 - Production deploys stay off while the live site is meant to remain offline. Do not re-enable the Cloudflare deploy workflow as part of self-improvement.
