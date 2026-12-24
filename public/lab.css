@@ -149,3 +149,100 @@ button:disabled {
   font: 12px/1.4 ui-monospace, "Cascadia Mono", monospace;
   letter-spacing: 0.06em;
 }
+
+html[data-theme=light],
+body[data-theme=light] {
+  color-scheme: light;
+}
+
+html[data-theme=light] {
+  --bg: #eef3f7;
+  --panel: #fff;
+  --line: rgba(18, 52, 74, 0.18);
+  --text: #102333;
+  --muted: #2f4a5e;
+  --cyan: #0a5f78;
+  --cyan-dim: rgba(10, 95, 120, 0.12);
+}
+
+html[data-theme=light] body,
+body[data-theme=light] {
+  background:
+    radial-gradient(ellipse at 50% -10%, rgba(18, 110, 148, 0.14), transparent 46%),
+    linear-gradient(180deg, #f4f8fb, #eef3f7);
+  color: #102333;
+}
+
+html[data-theme=light] .lab-shell,
+body[data-theme=light] .lab-shell {
+  border-color: rgba(18, 52, 74, 0.18);
+  background: linear-gradient(160deg, #fff, #f5f9fc);
+  box-shadow: 0 0 0 1px rgba(10, 95, 120, 0.08), 0 24px 60px rgba(26, 58, 80, 0.1);
+}
+
+html[data-theme=light] .lab-shell::before,
+html[data-theme=light] .lab-shell::after,
+body[data-theme=light] .lab-shell::before,
+body[data-theme=light] .lab-shell::after {
+  border-color: #0a5f78;
+}
+
+html[data-theme=light] .lab-kicker,
+html[data-theme=light] .lab-back,
+html[data-theme=light] label,
+body[data-theme=light] .lab-kicker,
+body[data-theme=light] .lab-back,
+body[data-theme=light] label {
+  color: #0a5f78;
+}
+
+html[data-theme=light] h1,
+body[data-theme=light] h1 {
+  color: #102333;
+}
+
+html[data-theme=light] .lab-copy,
+html[data-theme=light] .lab-status,
+body[data-theme=light] .lab-copy,
+body[data-theme=light] .lab-status {
+  color: #2f4a5e;
+}
+
+html[data-theme=light] textarea,
+html[data-theme=light] input,
+body[data-theme=light] textarea,
+body[data-theme=light] input {
+  border-color: rgba(18, 52, 74, 0.28);
+  background: #f4f8fb;
+  color: #102333;
+}
+
+html[data-theme=light] textarea::placeholder,
+html[data-theme=light] input::placeholder,
+body[data-theme=light] textarea::placeholder,
+body[data-theme=light] input::placeholder {
+  color: #3d5870;
+}
+
+html[data-theme=light] textarea:focus,
+html[data-theme=light] input:focus,
+html[data-theme=light] button:focus-visible,
+html[data-theme=light] .lab-back:focus-visible,
+body[data-theme=light] textarea:focus,
+body[data-theme=light] input:focus,
+body[data-theme=light] button:focus-visible,
+body[data-theme=light] .lab-back:focus-visible {
+  outline-color: #0a5f78;
+}
+
+html[data-theme=light] button,
+body[data-theme=light] button {
+  border-color: rgba(10, 95, 120, 0.4);
+  background: linear-gradient(120deg, #0f6d86, #0a5368);
+  color: #f4fcff;
+}
+
+html[data-theme=light] button:disabled,
+body[data-theme=light] button:disabled {
+  opacity: 0.55;
+}

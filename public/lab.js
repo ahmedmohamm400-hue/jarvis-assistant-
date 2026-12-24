@@ -1,4 +1,54 @@
+const THEME_STORAGE_KEY = 'jarvis_theme';
 const $ = (id) => document.getElementById(id);
+
+function readSavedLabTheme() {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw !== null) {
+      const saved = JSON.parse(raw);
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+  } catch {
+    /* ignore corrupt or unavailable storage */
+  }
+  try {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function applyLabTheme(theme) {
+  const safe = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = safe;
+  document.body.dataset.theme = safe;
+}
+
+function syncLabThemeFromPreference() {
+  applyLabTheme(readSavedLabTheme());
+}
+
+syncLabThemeFromPreference();
+
+window.addEventListener('storage', (event) => {
+  if (event.key === THEME_STORAGE_KEY || event.key === null) syncLabThemeFromPreference();
+});
+
+try {
+  const colourScheme = window.matchMedia('(prefers-color-scheme: light)');
+  const onSchemeChange = () => {
+    try {
+      if (localStorage.getItem(THEME_STORAGE_KEY) === null) syncLabThemeFromPreference();
+    } catch {
+      syncLabThemeFromPreference();
+    }
+  };
+  if (typeof colourScheme.addEventListener === 'function') colourScheme.addEventListener('change', onSchemeChange);
+  else if (typeof colourScheme.addListener === 'function') colourScheme.addListener(onSchemeChange);
+} catch {
+  /* matchMedia is optional */
+}
+
 $('f').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('send').disabled = true;
