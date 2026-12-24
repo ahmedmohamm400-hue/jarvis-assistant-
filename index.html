@@ -182,7 +182,14 @@
           </article>
           <article id="voice-module" class="module panel">
             <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◖</span><div><h3>Voice assistant</h3><p>Speak commands and hear J.A.R.V.I.S. respond with your browser's built-in voice.</p></div></div><span class="tag ready">BROWSER VOICE</span></div>
-            <label class="voice-language-label" for="voice-language">Voice input language</label><select id="voice-language" aria-label="Voice input language"><option value="en-GB">English (UK)</option><option value="de-DE">Deutsch</option><option value="ar-SA">العربية</option><option value="so-SO">Soomaali</option></select><div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button></div>
+            <label class="voice-language-label" for="voice-language">Voice input language</label><select id="voice-language" aria-label="Voice input language"><option value="en-GB">English (UK)</option><option value="de-DE">Deutsch</option><option value="ar-SA">العربية</option><option value="so-SO">Soomaali</option></select>
+            <label class="voice-language-label" for="voice-output">Output voice</label><select id="voice-output" aria-label="Output voice"><option value="">Auto · best British male</option></select>
+            <div class="voice-slider-row"><label class="voice-language-label" for="voice-rate">Rate</label><span id="voice-rate-value" class="voice-slider-value">0.93</span></div>
+            <input id="voice-rate" type="range" min="0.7" max="1.2" step="0.01" value="0.93" aria-label="Speech rate">
+            <div class="voice-slider-row"><label class="voice-language-label" for="voice-pitch">Pitch</label><span id="voice-pitch-value" class="voice-slider-value">0.88</span></div>
+            <input id="voice-pitch" type="range" min="0.6" max="1.2" step="0.01" value="0.88" aria-label="Speech pitch">
+            <div class="button-row"><button id="voice-toggle" class="button-quiet" aria-pressed="true" type="button">Speak replies: On</button><button id="speak-last" class="button-quiet" type="button">Read last reply</button><button id="preview-voice" class="button-quiet" type="button">Preview voice</button></div>
+            <p id="voice-readout" class="voice-readout" aria-live="polite">VOICE · AUTO</p>
             <p class="subtle">Tap the microphone to start a conversation. Say “stop” during a reply to interrupt and continue, or tap STOP to stop playback or end the voice session. Browser and device microphone permissions apply.</p>
           </article>
         </div>
