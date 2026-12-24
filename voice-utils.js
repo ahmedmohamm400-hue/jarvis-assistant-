@@ -446,6 +446,98 @@ export function extractCompletedSentences(buffer, options = {}) {
   return { sentences, remainder };
 }
 
+function trailingIncompleteFence(text) {
+  const match = String(text ?? '').match(/`+$/);
+  if (!match || match[0].length >= 3) return '';
+  return match[0];
+}
+
+function consumeFenceMarker(text, index) {
+  if (text.slice(index, index + 3) !== '```') return 0;
+  let length = 3;
+  while (text[index + length] === '`') length += 1;
+  return length;
+}
+
+/**
+ * Stateful streaming extractor that omits fenced code from spoken sentences
+ * while still allowing the chat UI to render the original reply.
+ * Fence markers split across chunks (`` + `) and optional language tags are held
+ * until the fence can be classified.
+ */
+export function createStreamingSentenceExtractor() {
+  let inFence = false;
+  let pendingTicks = '';
+  let speakableBuffer = '';
+
+  function takeSpeakableSentences(flush) {
+    const extracted = extractCompletedSentences(speakableBuffer, { flush });
+    speakableBuffer = extracted.remainder;
+    return extracted.sentences;
+  }
+
+  return {
+    push(chunk, options = {}) {
+      const flush = options === true || options?.flush === true;
+      let text = pendingTicks + String(chunk ?? '');
+      pendingTicks = '';
+
+      if (!flush) {
+        const held = trailingIncompleteFence(text);
+        if (held) {
+          pendingTicks = held;
+          text = text.slice(0, -held.length);
+        }
+      }
+
+      const sentences = [];
+      let index = 0;
+      while (index < text.length) {
+        const markerLength = consumeFenceMarker(text, index);
+        if (inFence) {
+          if (!markerLength) {
+            index += 1;
+            continue;
+          }
+          inFence = false;
+          index += markerLength;
+          speakableBuffer += ' ';
+          continue;
+        }
+        if (markerLength) {
+          sentences.push(...takeSpeakableSentences(false));
+          inFence = true;
+          index += markerLength;
+          continue;
+        }
+        const nextFence = text.indexOf('```', index);
+        const speakableEnd = nextFence === -1 ? text.length : nextFence;
+        speakableBuffer += text.slice(index, speakableEnd);
+        sentences.push(...takeSpeakableSentences(false));
+        index = speakableEnd;
+      }
+
+      if (flush) {
+        if (!inFence && pendingTicks) speakableBuffer += pendingTicks;
+        pendingTicks = '';
+        if (inFence) {
+          speakableBuffer = '';
+          inFence = false;
+        } else {
+          sentences.push(...takeSpeakableSentences(true));
+        }
+      }
+
+      return { sentences, remainder: speakableBuffer };
+    },
+    reset() {
+      inFence = false;
+      pendingTicks = '';
+      speakableBuffer = '';
+    }
+  };
+}
+
 /** In-memory sentence queue used to speak streamed replies without overlap. */
 export function createSpeechSentenceQueue() {
   let items = [];

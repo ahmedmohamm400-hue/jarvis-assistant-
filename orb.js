@@ -4,6 +4,7 @@ import {
   decaySpeechPulse,
   pulseSpeechBoundaryLevel,
   shouldEnableAudioReactiveMotion,
+  shouldHoldSpeechReactiveMode,
   smoothAudioLevel
 } from './orb-audio.js';
 
@@ -17,6 +18,7 @@ let audioSmoothed = 0;
 let speechPulse = 0;
 let liveAudio = false;
 let lastLiveAudioAt = 0;
+let speechBoundaryLatched = false;
 const LIVE_AUDIO_HOLD_MS = 520;
 
 function reducedMotionActive() {
@@ -35,6 +37,7 @@ export function setAudioLevel(level) {
     audioTarget = 0;
     audioSmoothed = 0;
     liveAudio = false;
+    speechBoundaryLatched = false;
     return;
   }
   audioTarget = clampAudioLevel(level);
@@ -47,6 +50,7 @@ export function pulseSpeechBoundary(intensity = 0.74) {
     return;
   }
   speechPulse = pulseSpeechBoundaryLevel(speechPulse, intensity);
+  speechBoundaryLatched = true;
   markLiveAudio();
 }
 
@@ -56,6 +60,7 @@ export function resetAudioReactive() {
   speechPulse = 0;
   liveAudio = false;
   lastLiveAudioAt = 0;
+  speechBoundaryLatched = false;
 }
 
 export function getOrbAudioState() {
@@ -64,6 +69,7 @@ export function getOrbAudioState() {
     smoothed: audioSmoothed,
     pulse: speechPulse,
     live: liveAudio,
+    latched: speechBoundaryLatched,
     reducedMotion: reducedMotionActive()
   };
 }
@@ -123,8 +129,15 @@ if (host) {
     function liveAudioEnergy(now, mode) {
       if (!shouldEnableAudioReactiveMotion(still.matches)) return 0;
       if (mode !== 'listening' && mode !== 'speaking') return 0;
-      if (!liveAudio) return 0;
-      if (now - lastLiveAudioAt > LIVE_AUDIO_HOLD_MS && audioSmoothed < 0.03 && speechPulse < 0.03) {
+      if (!liveAudio && !speechBoundaryLatched) return 0;
+      if (!shouldHoldSpeechReactiveMode({
+        liveAudio,
+        speechBoundaryLatched: speechBoundaryLatched && mode === 'speaking',
+        elapsedMs: now - lastLiveAudioAt,
+        holdMs: LIVE_AUDIO_HOLD_MS,
+        audioSmoothed,
+        speechPulse
+      })) {
         liveAudio = false;
         return 0;
       }
@@ -229,6 +242,7 @@ if (host) {
         audioSmoothed = 0;
         speechPulse = 0;
         liveAudio = false;
+        speechBoundaryLatched = false;
       } else {
         audioSmoothed = smoothAudioLevel(audioSmoothed, audioTarget, dt);
         speechPulse = decaySpeechPulse(speechPulse, dt);
@@ -239,7 +253,9 @@ if (host) {
       const mid = canvas.width / 2;
       const mode = host.dataset.mode || 'idle';
       const energy = liveAudioEnergy(now, mode);
-      const reactive = energy > 0 || (liveAudio && (mode === 'listening' || mode === 'speaking') && !still.matches);
+      const reactive = energy > 0
+        || (speechBoundaryLatched && mode === 'speaking' && !still.matches)
+        || (liveAudio && (mode === 'listening' || mode === 'speaking') && !still.matches);
       const beat = still.matches
         ? 1
         : reactive

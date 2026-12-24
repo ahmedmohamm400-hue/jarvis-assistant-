@@ -93,6 +93,30 @@ export function shouldEnableAudioReactiveMotion(reducedMotion) {
   return reducedMotion !== true;
 }
 
+/**
+ * Keep speech-boundary reactive mode after the first onboundary event so a
+ * pause longer than the live-audio hold decays to calm instead of jumping
+ * back to the procedural waveform. Procedural fallback remains only when
+ * onboundary has never fired for the current utterance.
+ */
+export function shouldHoldSpeechReactiveMode({
+  liveAudio = false,
+  speechBoundaryLatched = false,
+  elapsedMs = 0,
+  holdMs = 520,
+  audioSmoothed = 0,
+  speechPulse = 0
+} = {}) {
+  if (speechBoundaryLatched) return true;
+  if (!liveAudio) return false;
+  const elapsed = Number(elapsedMs);
+  const hold = Number.isFinite(Number(holdMs)) ? Math.max(0, Number(holdMs)) : 520;
+  if (Number.isFinite(elapsed) && elapsed > hold && clampAudioLevel(audioSmoothed) < 0.03 && clampAudioLevel(speechPulse) < 0.03) {
+    return false;
+  }
+  return true;
+}
+
 export function resolveAudioContextConstructor(globalObject = globalThis) {
   if (!globalObject || typeof globalObject !== 'object') return null;
   if (typeof globalObject.AudioContext === 'function') return globalObject.AudioContext;
