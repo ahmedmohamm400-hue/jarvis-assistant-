@@ -31,9 +31,6 @@ if (host) {
       return [Math.cos(a) * r, y, Math.sin(a) * r];
     });
     const still = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let colour = [...DARK_MODES.idle[0]];
-    let speed = DARK_MODES.idle[1];
-    let pulse = DARK_MODES.idle[2];
     let spin = 0;
     let last = performance.now();
     let frame = 0;
@@ -41,6 +38,16 @@ if (host) {
     function isLightTheme() {
       return document.documentElement.dataset.theme === 'light';
     }
+
+    function currentModeState() {
+      const modes = isLightTheme() ? LIGHT_MODES : DARK_MODES;
+      return modes[host.dataset.mode] || modes.idle;
+    }
+
+    const [initialColour, initialSpeed, initialPulse] = currentModeState();
+    let colour = [...initialColour];
+    let speed = initialSpeed;
+    let pulse = initialPulse;
 
     function drawHudTicks(mid, radius, rgb, light) {
       const ticks = 48;
@@ -123,7 +130,7 @@ if (host) {
       const light = isLightTheme();
       const modes = light ? LIGHT_MODES : DARK_MODES;
       const [target, targetSpeed, targetPulse] = modes[host.dataset.mode] || modes.idle;
-      const ease = Math.min(1, dt * 5);
+      const ease = still.matches ? 1 : Math.min(1, dt * 5);
       colour = colour.map((c, i) => c + (target[i] - c) * ease);
       speed += (targetSpeed - speed) * ease;
       pulse += (targetPulse - pulse) * ease;
@@ -217,10 +224,13 @@ if (host) {
     }
 
     document.addEventListener('visibilitychange', startLoop);
+    window.addEventListener('resize', startLoop);
     if (typeof still.addEventListener === 'function') still.addEventListener('change', startLoop);
     else if (typeof still.addListener === 'function') still.addListener(startLoop);
     const themeObserver = new MutationObserver(startLoop);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const modeObserver = new MutationObserver(startLoop);
+    modeObserver.observe(host, { attributes: true, attributeFilter: ['data-mode'] });
     startLoop();
   }
 }

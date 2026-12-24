@@ -186,14 +186,29 @@ test("orb animation respects reduced-motion preferences", () => {
   assert.match(orb, /prefers-reduced-motion: reduce/);
   assert.match(orb, /document\.hidden/);
   assert.match(orb, /visibilitychange/);
+  assert.match(orb, /const ease = still\.matches \? 1 : Math\.min\(1, dt \* 5\)/);
+  assert.match(orb, /window\.addEventListener\('resize', startLoop\)/);
 });
 
 test("backup restore clears existing keys and checks every storage write", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /restoreBackupValues\(values,/);
+  assert.match(js, /storage: localStorage/);
   assert.match(js, /clearBackupKeys: \(\) => clearBackupKeys\(localStorage\)/);
   assert.match(js, /set: \(key, value\) => storage\.set\(key, value\)/);
   assert.match(js, /if \(!restored\) \{\s+showToast\('Could not restore this backup\. Check available browser storage\.', 'error'\);\s+return;/);
+});
+
+test("chat error replies do not race returnToIdle against spoken playback", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  assert.match(talk, /if \(!speakReplies\) \{\s+setAssistantMode\('error'\);\s+returnToIdle\(3_500\);/);
+});
+
+test("daily briefing unlocks speech audio on tap", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const handler = js.slice(js.indexOf("bind('briefing-button', 'click'"), js.indexOf("function populateVoiceSelect("));
+  assert.match(handler, /void unlockSpeechAudio\(\);/);
 });
 
 test("startup functions are all defined", () => {
