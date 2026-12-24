@@ -1,6 +1,78 @@
 // Holographic particle orb. Reads the state main.js writes to data-mode.
-const host = document.getElementById('assistant-orb');
+import {
+  clampAudioLevel,
+  decaySpeechPulse,
+  pulseSpeechBoundaryLevel,
+  shouldEnableAudioReactiveMotion,
+  smoothAudioLevel
+} from './orb-audio.js';
+
+const host = typeof document !== 'undefined' ? document.getElementById('assistant-orb') : null;
+const still = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-reduced-motion: reduce)')
+  : { matches: false };
+
+let audioTarget = 0;
+let audioSmoothed = 0;
+let speechPulse = 0;
+let liveAudio = false;
+let lastLiveAudioAt = 0;
+const LIVE_AUDIO_HOLD_MS = 520;
+
+function reducedMotionActive() {
+  return Boolean(still && still.matches);
+}
+
+function markLiveAudio() {
+  liveAudio = true;
+  lastLiveAudioAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+export function setAudioLevel(level) {
+  if (!shouldEnableAudioReactiveMotion(reducedMotionActive())) {
+    audioTarget = 0;
+    audioSmoothed = 0;
+    liveAudio = false;
+    return;
+  }
+  audioTarget = clampAudioLevel(level);
+  markLiveAudio();
+}
+
+export function pulseSpeechBoundary(intensity = 0.74) {
+  if (!shouldEnableAudioReactiveMotion(reducedMotionActive())) {
+    speechPulse = 0;
+    return;
+  }
+  speechPulse = pulseSpeechBoundaryLevel(speechPulse, intensity);
+  markLiveAudio();
+}
+
+export function resetAudioReactive() {
+  audioTarget = 0;
+  audioSmoothed = 0;
+  speechPulse = 0;
+  liveAudio = false;
+  lastLiveAudioAt = 0;
+}
+
+export function getOrbAudioState() {
+  return {
+    target: audioTarget,
+    smoothed: audioSmoothed,
+    pulse: speechPulse,
+    live: liveAudio,
+    reducedMotion: reducedMotionActive()
+  };
+}
+
 if (host) {
+  host.setAudioLevel = setAudioLevel;
+  host.pulseSpeechBoundary = pulseSpeechBoundary;
+  host.resetAudioReactive = resetAudioReactive;
+
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
   canvas.className = 'orb-canvas';
@@ -30,7 +102,6 @@ if (host) {
       const a = i * 2.399963;
       return [Math.cos(a) * r, y, Math.sin(a) * r];
     });
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)');
     let spin = 0;
     let last = performance.now();
     let frame = 0;
@@ -49,6 +120,17 @@ if (host) {
     let speed = initialSpeed;
     let pulse = initialPulse;
 
+    function liveAudioEnergy(now, mode) {
+      if (!shouldEnableAudioReactiveMotion(still.matches)) return 0;
+      if (mode !== 'listening' && mode !== 'speaking') return 0;
+      if (!liveAudio) return 0;
+      if (now - lastLiveAudioAt > LIVE_AUDIO_HOLD_MS && audioSmoothed < 0.03 && speechPulse < 0.03) {
+        liveAudio = false;
+        return 0;
+      }
+      return clampAudioLevel(Math.max(audioSmoothed, speechPulse));
+    }
+
     function drawHudTicks(mid, radius, rgb, light) {
       const ticks = 48;
       ctx.lineWidth = Math.max(1, canvas.width * 0.004);
@@ -66,19 +148,20 @@ if (host) {
       }
     }
 
-    function drawSegmentedRings(mid, radius, rgb, light) {
+    function drawSegmentedRings(mid, radius, rgb, light, energy) {
       const rings = [
         [1.18, 10, 0.42, 1],
         [1.38, 14, 0.28, -0.7],
         [1.56, 8, 0.55, 0.45]
       ];
       rings.forEach(([reach, segments, gap, dir], ringIndex) => {
-        const ringRadius = radius * reach;
+        const ringRadius = radius * (reach + energy * (0.035 + ringIndex * 0.012));
         ctx.lineWidth = Math.max(1.2, canvas.width * (ringIndex === 0 ? 0.008 : 0.005));
         for (let i = 0; i < segments; i += 1) {
           const start = spin * dir + (i * Math.PI * 2) / segments;
           const sweep = ((Math.PI * 2) / segments) * (1 - gap);
-          ctx.strokeStyle = `rgba(${rgb},${light ? 0.78 - ringIndex * 0.12 : 0.62 - ringIndex * 0.12})`;
+          const alpha = (light ? 0.78 - ringIndex * 0.12 : 0.62 - ringIndex * 0.12) + energy * 0.18;
+          ctx.strokeStyle = `rgba(${rgb},${Math.min(0.95, alpha)})`;
           ctx.beginPath();
           ctx.arc(mid, mid, ringRadius, start, start + sweep);
           ctx.stroke();
@@ -106,7 +189,7 @@ if (host) {
       });
     }
 
-    function drawWaveform(mid, radius, rgb, light, t, mode) {
+    function drawWaveform(mid, radius, rgb, light, t, mode, energy, reactive) {
       if (mode !== 'listening' && mode !== 'speaking') return;
       const bars = 18;
       const width = radius * 1.15;
@@ -115,7 +198,14 @@ if (host) {
       const barWidth = width / (bars * 1.55);
       ctx.fillStyle = `rgba(${rgb},${light ? 0.82 : 0.7})`;
       for (let i = 0; i < bars; i += 1) {
-        const wave = still.matches ? 0.45 : 0.28 + Math.abs(Math.sin(t * (mode === 'speaking' ? 9 : 6) + i * 0.55)) * 0.72;
+        let wave;
+        if (still.matches) wave = 0.45;
+        else if (reactive) {
+          const shimmer = 0.42 + Math.abs(Math.sin(t * (mode === 'speaking' ? 11 : 8) + i * 0.62)) * 0.58;
+          wave = 0.16 + energy * shimmer;
+        } else {
+          wave = 0.28 + Math.abs(Math.sin(t * (mode === 'speaking' ? 9 : 6) + i * 0.55)) * 0.72;
+        }
         const height = radius * 0.28 * wave;
         ctx.fillRect(left + i * (barWidth * 1.55), base - height, barWidth, height);
       }
@@ -134,41 +224,56 @@ if (host) {
       colour = colour.map((c, i) => c + (target[i] - c) * ease);
       speed += (targetSpeed - speed) * ease;
       pulse += (targetPulse - pulse) * ease;
+      if (still.matches) {
+        audioTarget = 0;
+        audioSmoothed = 0;
+        speechPulse = 0;
+        liveAudio = false;
+      } else {
+        audioSmoothed = smoothAudioLevel(audioSmoothed, audioTarget, dt);
+        speechPulse = decaySpeechPulse(speechPulse, dt);
+      }
       const t = still.matches ? 0 : now / 1000;
       if (!still.matches) spin += dt * speed;
       const rgb = colour.map(Math.round).join(',');
       const mid = canvas.width / 2;
-      const beat = 1 + pulse * (Math.sin(t * 7) * 0.6 + Math.sin(t * 11.3) * 0.4);
-      const radius = canvas.width * 0.26 * beat;
       const mode = host.dataset.mode || 'idle';
+      const energy = liveAudioEnergy(now, mode);
+      const reactive = energy > 0 || (liveAudio && (mode === 'listening' || mode === 'speaking') && !still.matches);
+      const beat = still.matches
+        ? 1
+        : reactive
+          ? 1 + pulse * (0.28 + energy * 1.35) * (Math.sin(t * 7) * 0.6 + Math.sin(t * 11.3) * 0.4)
+          : 1 + pulse * (Math.sin(t * 7) * 0.6 + Math.sin(t * 11.3) * 0.4);
+      const radius = canvas.width * 0.26 * beat;
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.globalCompositeOperation = light ? 'source-over' : 'lighter';
 
-      const glow = ctx.createRadialGradient(mid, mid, 0, mid, mid, radius * 1.5);
+      const glow = ctx.createRadialGradient(mid, mid, 0, mid, mid, radius * (1.5 + energy * 0.42));
       if (light) {
-        glow.addColorStop(0, `rgba(${rgb},.28)`);
-        glow.addColorStop(0.22, `rgba(${rgb},.16)`);
+        glow.addColorStop(0, `rgba(${rgb},${0.28 + energy * 0.16})`);
+        glow.addColorStop(0.22, `rgba(${rgb},${0.16 + energy * 0.1})`);
         glow.addColorStop(0.6, `rgba(${rgb},.05)`);
         glow.addColorStop(1, `rgba(${rgb},0)`);
       } else {
-        glow.addColorStop(0, 'rgba(235,252,255,.95)');
-        glow.addColorStop(0.16, `rgba(${rgb},.7)`);
-        glow.addColorStop(0.55, `rgba(${rgb},.12)`);
+        glow.addColorStop(0, `rgba(235,252,255,${0.95})`);
+        glow.addColorStop(0.16, `rgba(${rgb},${0.7 + energy * 0.22})`);
+        glow.addColorStop(0.55, `rgba(${rgb},${0.12 + energy * 0.16})`);
         glow.addColorStop(1, `rgba(${rgb},0)`);
       }
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       drawHudTicks(mid, radius, rgb, light);
-      drawSegmentedRings(mid, radius, rgb, light);
+      drawSegmentedRings(mid, radius, rgb, light, energy);
       drawCornerBrackets(rgb, light);
 
       const cos = Math.cos(spin);
       const sin = Math.sin(spin);
       for (let i = 0; i < COUNT; i += 1) {
         const [x, y, z] = dots[i];
-        const wave = 1 + pulse * 1.3 * Math.sin(y * 7 + t * 5) * Math.cos(x * 5 - t * 3);
+        const wave = 1 + pulse * (1.3 + energy * 0.9) * Math.sin(y * 7 + t * 5) * Math.cos(x * 5 - t * 3);
         const px = x * cos + z * sin;
         const pz = z * cos - x * sin;
         const depth = (pz + 1) / 2;
@@ -185,12 +290,12 @@ if (host) {
           const start = spin * dir * 1.6 + (k * Math.PI * 2) / 3;
           ctx.strokeStyle = `rgba(${rgb},${light ? 0.7 - k * 0.12 : 0.6 - k * 0.15})`;
           ctx.beginPath();
-          ctx.ellipse(mid, mid, radius * reach, radius * reach * flat, tilt + spin * 0.15 * dir, start, start + 1.3);
+          ctx.ellipse(mid, mid, radius * (reach + energy * 0.04), radius * reach * flat, tilt + spin * 0.15 * dir, start, start + 1.3);
           ctx.stroke();
         }
       });
 
-      drawWaveform(mid, radius, rgb, light, t, mode);
+      drawWaveform(mid, radius, rgb, light, t, mode, energy, reactive);
       ctx.globalCompositeOperation = 'source-over';
     }
 
@@ -217,6 +322,7 @@ if (host) {
         return;
       }
       if (still.matches) {
+        resetAudioReactive();
         draw(last);
         return;
       }
