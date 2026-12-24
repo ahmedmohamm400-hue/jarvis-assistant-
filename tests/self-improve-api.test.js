@@ -56,7 +56,9 @@ test('self-improvement dispatch quota ignores successful chat logins', async () 
     GROQ_API_KEY: 'test-groq-key'
   };
   globalThis.fetch = async (url) => {
-    if (String(url).includes('api.groq.com')) {
+    let hostname = '';
+    try { hostname = new URL(String(url)).hostname; } catch { hostname = ''; }
+    if (hostname === 'api.groq.com') {
       return new Response(JSON.stringify({
         choices: [{ message: { content: 'Good evening, Sir.' } }],
         usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 }
