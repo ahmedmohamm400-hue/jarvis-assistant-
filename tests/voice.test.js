@@ -10,6 +10,8 @@ import {
   pickPreferredEnglishVoice,
   pickPreferredVoice,
   rankEnglishSpeechVoices,
+  rankSpeechVoices,
+  voiceMatchesLanguage,
   SPEECH_CHUNK_MAX,
   SPEECH_CHUNK_MIN
 } from "../voice-utils.js";
@@ -106,6 +108,27 @@ test("selects a voice that matches the chosen non-English language", () => {
   assert.equal(pickPreferredVoice(voices, "ar-SA").lang, "ar-SA");
   assert.equal(pickPreferredVoice(voices, "en-GB").name, "Daniel");
   assert.equal(pickPreferredVoice([{ name: "Daniel", lang: "en-GB" }], "so-SO"), null);
+});
+
+test("ranks matching-language voices for the non-English output dropdown", () => {
+  const voices = [
+    { name: "Daniel", lang: "en-GB" },
+    { name: "Google Deutsch", lang: "de-DE" },
+    { name: "Microsoft Hedda Online (Natural) - German (Germany)", lang: "de-DE" },
+    { name: "Arabic", lang: "ar-SA" },
+    { name: "Bad News", lang: "de-DE" }
+  ];
+  assert.deepEqual(
+    rankSpeechVoices(voices, "de-DE").map((voice) => voice.name),
+    ["Microsoft Hedda Online (Natural) - German (Germany)", "Google Deutsch"]
+  );
+  assert.deepEqual(rankSpeechVoices(voices, "ar-SA").map((voice) => voice.name), ["Arabic"]);
+  assert.deepEqual(rankSpeechVoices(voices, "so-SO"), []);
+  assert.equal(rankSpeechVoices(voices, "en-GB")[0].lang.startsWith("en"), true);
+  assert.equal(voiceMatchesLanguage({ name: "Google Deutsch", lang: "de-DE" }, "de-DE"), true);
+  assert.equal(voiceMatchesLanguage({ name: "Daniel", lang: "en-GB" }, "de-DE"), false);
+  assert.equal(voiceMatchesLanguage({ name: "Anna", lang: "de-DE" }, "en-GB"), false);
+  assert.equal(voiceMatchesLanguage({ name: "Samantha", lang: "en-US" }, "en-GB"), true);
 });
 
 test("uses a composed speech rate and pitch rather than the browser defaults", () => {

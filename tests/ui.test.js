@@ -71,7 +71,7 @@ test("voice mode stays active and resumes listening after spoken replies", () =>
 test("voice reply playback waits for completion and releases on cancellation", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   assert.match(js, /utterance\.onend = \(\) => finish\(true\)/);
-  assert.match(js, /utterance\.onerror = \(\) => finish\(false\)/);
+  assert.match(js, /utterance\.onerror = \(event\) => finish\(false, event\?\.error \|\| 'error'\)/);
   assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
   assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
 });
@@ -207,4 +207,48 @@ test('browser speech is identified as the spoken reply provider', () => {
   assert.match(html, /BROWSER VOICE/);
   assert.match(html, /Voice input language/);
   assert.doesNotMatch(html, /ELEVENLABS/);
+});
+
+test("speech chunk errors reset speaking mode and surface non-cancel playback failures", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const playSpeech = js.slice(js.indexOf("async function playSpeech("), js.indexOf("function setChatBusy("));
+  assert.match(js, /utterance\.onerror = \(event\) => finish\(false, event\?\.error \|\| 'error'\)/);
+  assert.match(playSpeech, /if \(!played\) \{\s+if \(generation === speechGeneration\) \{\s+const speechError = String\(outcome\?\.error \|\| ''\);\s+setAssistantMode\('idle'\);/);
+  assert.match(playSpeech, /if \(speechError && speechError !== 'canceled' && speechError !== 'interrupted'\) \{\s+setAssistantMode\('error', 'BROWSER VOICE PLAYBACK FAILED'\);\s+showToast\('Spoken replies could not be played in this browser\.', 'error'\);/);
+});
+
+test("speech chunk watchdog cancels a wedged utterance before continuing", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const chunkPlayer = js.slice(js.indexOf("function playSpeechChunk("), js.indexOf("async function playSpeech("));
+  assert.match(chunkPlayer, /watchdog = window\.setTimeout\(\(\) => \{\s+if \(generation === speechGeneration && speechSynthesisBusy\(\)\) \{\s+window\.speechSynthesis\.cancel\(\);\s+\}\s+finish\(true\);/);
+});
+
+test("loadSpeechVoices removes its voiceschanged listener and clears the fallback timer", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const loader = js.slice(js.indexOf("function loadSpeechVoices("), js.indexOf("function resolveSpeechVoice("));
+  assert.match(loader, /timer = window\.setTimeout\(finish, 1_500\)/);
+  assert.match(loader, /typeof window\.speechSynthesis\.removeEventListener === 'function'/);
+  assert.match(loader, /window\.speechSynthesis\.removeEventListener\('voiceschanged', finish\)/);
+  assert.match(loader, /window\.clearTimeout\(timer\)/);
+});
+
+test("read last reply unlocks audio and speaks even when automatic replies are off", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const handler = js.slice(js.indexOf("bind('speak-last', 'click'"), js.indexOf("function updateVoiceButton("));
+  assert.match(handler, /void unlockSpeechAudio\(\);/);
+  assert.match(handler, /void speak\(lastReply, \{ force: true \}\);/);
+  assert.match(js, /if \(!spoken \|\| \(!speakReplies && options\.force !== true\)\) return false;/);
+});
+
+test("non-English voice dropdown and readout follow the selected language", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const populate = js.slice(js.indexOf("function populateVoiceSelect("), js.indexOf("function updateVoiceReadout("));
+  const readout = js.slice(js.indexOf("function updateVoiceReadout("), js.indexOf("function syncVoiceControls("));
+  assert.match(populate, /rankSpeechVoices\(cachedSpeechVoices, voiceLanguage\)/);
+  assert.match(populate, /No matching \$\{voiceLanguage\} voices/);
+  assert.match(populate, /select\.disabled = true/);
+  assert.match(populate, /Auto · best matching voice/);
+  assert.match(readout, /resolved\?\.name \|\| \(english \? \(voiceName \|\| 'AUTO'\) : 'AUTO'\)/);
+  assert.match(js, /if \(selected && voiceMatchesLanguage\(selected, voiceLanguage\)\)/);
+  assert.match(js, /populateVoiceSelect\(\);\s+updateVoiceReadout\(\);/);
 });
