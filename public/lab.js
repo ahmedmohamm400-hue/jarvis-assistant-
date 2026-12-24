@@ -49,14 +49,37 @@ try {
   /* matchMedia is optional */
 }
 
+let labAuthRequired = false;
+
+async function syncLabAccessFromHealth() {
+  try {
+    const response = await fetch('/api/health');
+    if (!response.ok) return;
+    const data = await response.json();
+    labAuthRequired = data?.authRequired === true;
+    const passwordFields = $('password-fields');
+    const passwordInput = $('password');
+    if (passwordFields) passwordFields.hidden = !labAuthRequired;
+    if (passwordInput) passwordInput.required = labAuthRequired;
+  } catch {
+    labAuthRequired = false;
+  }
+}
+
+void syncLabAccessFromHealth();
+
 $('f').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('send').disabled = true;
   $('status').textContent = 'Submitting…';
   try {
+    const password = typeof $('password')?.value === 'string' ? $('password').value : '';
+    if (labAuthRequired && !password) throw new Error('Enter the master password.');
+    const headers = { 'Content-Type': 'application/json' };
+    if (password) headers.Authorization = `Bearer ${password}`;
     const response = await fetch('/api/self-improve', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$('password').value}` },
+      headers,
       body: JSON.stringify({ request: $('request').value.trim() })
     });
     const result = await response.json().catch(() => ({}));
@@ -66,7 +89,7 @@ $('f').addEventListener('submit', async (event) => {
   } catch (error) {
     $('status').textContent = error.message;
   } finally {
-    $('password').value = '';
+    if ($('password')) $('password').value = '';
     $('send').disabled = false;
   }
 });

@@ -22,10 +22,11 @@ export function shouldImportLocalHistory({ messages, localHistory, historyImport
 
 export async function clearConversationAfterServerConfirm({
   loginPassword,
+  chatUnlocked,
   deleteServerHistory,
   wipeLocal
 } = {}) {
-  if (loginPassword) {
+  if (loginPassword || chatUnlocked === true) {
     if (typeof deleteServerHistory !== 'function') {
       throw new Error('Server history delete is required while chat is unlocked.');
     }

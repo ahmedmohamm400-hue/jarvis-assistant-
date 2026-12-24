@@ -158,6 +158,7 @@ let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
 let loginPassword = '';
+let chatAuthRequired = false;
 let recognition = null;
 let interruptionRecognition = null;
 let interruptionStartTimer = null;
@@ -445,6 +446,11 @@ async function readHistoryResponse(response) {
   try { data = await response.json(); } catch { data = {}; }
   if (response.status === 401) {
     loginPassword = '';
+    if (chatAuthRequired === false) {
+      chatAuthRequired = true;
+      const loginForm = $('login-form');
+      if (loginForm) loginForm.hidden = false;
+    }
     setLoginStatus('Authentication failed. Enter the login password again.');
     $('login-password')?.focus();
   }
@@ -455,8 +461,12 @@ async function readHistoryResponse(response) {
   return data;
 }
 
+function isChatUnlocked() {
+  return Boolean(loginPassword) || chatAuthRequired === false;
+}
+
 async function restoreSavedConversation() {
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     applyLocalConversationFallback();
     return;
   }
@@ -476,8 +486,8 @@ async function restoreSavedConversation() {
     storage.set(HISTORY_IMPORTED_STORAGE_KEY, true);
     applySavedConversation(messages);
     setLoginStatus(messages.length
-      ? 'Chat unlocked. Saved conversation history is loaded from the server.'
-      : 'Chat unlocked for this browser tab. The password is not stored.');
+      ? 'Saved conversation history is loaded from the server.'
+      : 'Chat is ready. Saved conversation history will appear here.');
   } catch (error) {
     applyLocalConversationFallback();
     setLoginStatus(error?.message || 'Chat unlocked, but saved history could not be loaded.');
@@ -489,6 +499,7 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
   try {
     await clearConversationAfterServerConfirm({
       loginPassword,
+      chatUnlocked: isChatUnlocked(),
       deleteServerHistory: async () => {
         await readHistoryResponse(await fetch('/api/history', {
           method: 'DELETE',
@@ -510,7 +521,7 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
     showToast(error?.message || 'I could not clear the saved conversation history.', 'error');
     return;
   }
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false });
     return;
   }
@@ -655,6 +666,27 @@ function chatAuthHeaders() {
   return loginPassword
     ? { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPassword}` }
     : { 'Content-Type': 'application/json' };
+}
+
+async function syncChatAccessFromHealth() {
+  try {
+    const response = await fetch('/api/health');
+    if (response.ok) {
+      const data = await response.json();
+      chatAuthRequired = data?.authRequired === true;
+    }
+  } catch {
+    chatAuthRequired = false;
+  }
+  const loginForm = $('login-form');
+  if (chatAuthRequired) {
+    if (loginForm) loginForm.hidden = false;
+    setLoginStatus('Chat uses the existing J.A.R.V.I.S. login password. It stays in this tab only. Saved conversation history loads after you unlock chat.');
+    return;
+  }
+  if (loginForm) loginForm.hidden = true;
+  setLoginStatus('Chat is ready. Loading saved conversation history…');
+  await restoreSavedConversation();
 }
 
 function setLoginStatus(message) {
@@ -910,7 +942,7 @@ async function talk(message) {
     return;
   }
 
-  if (!loginPassword) {
+  if (!isChatUnlocked()) {
     respond('Please enter the J.A.R.V.I.S. login password before chatting, Sir.', { speak: false });
     $('login-password')?.focus();
     return;
@@ -952,6 +984,11 @@ async function talk(message) {
 
     if (response.status === 401) {
       loginPassword = '';
+      if (chatAuthRequired === false) {
+        chatAuthRequired = true;
+        const loginForm = $('login-form');
+        if (loginForm) loginForm.hidden = false;
+      }
       setLoginStatus('Authentication failed. Enter the login password again.');
       $('login-password')?.focus();
     }
@@ -2222,5 +2259,6 @@ bind('clear-data', 'click', () => {
 });
 
 applyLocalConversationFallback();
+void syncChatAccessFromHealth();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

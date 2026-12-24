@@ -1,4 +1,4 @@
-import { isAuthLockedOut, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
+import { isAuthLockedOut, isAuthRequired, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
 import { saveChatTurn } from "../../lib/conversation-store.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 
@@ -436,27 +436,29 @@ export async function onRequestPost({ request, env = {} }) {
     }
     if (rateStatus === "limited") return json({ reply: "Too many requests. Please wait a minute." }, 429);
 
-    if (!env.JARVIS_LOGIN_PASSWORD) return json({ reply: "Chat is not configured yet." }, 503);
+    if (isAuthRequired(env)) {
+      if (!env.JARVIS_LOGIN_PASSWORD) return json({ reply: "Chat is not configured yet." }, 503);
 
-    let ipHash;
-    try {
-      ipHash = await loginLockoutKey(request);
-      await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
-      if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
-        return json({ reply: "Too many failed attempts. Try again in 15 minutes." }, 429);
+      let ipHash;
+      try {
+        ipHash = await loginLockoutKey(request);
+        await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
+        if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
+          return json({ reply: "Too many failed attempts. Try again in 15 minutes." }, 429);
+        }
+      } catch {
+        return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
       }
-    } catch {
-      return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
-    }
 
-    const passwordValid = await isLoginPasswordValid(request, env);
-    try {
-      await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
-    } catch {
-      return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
-    }
-    if (!passwordValid) {
-      return json({ reply: "Authentication failed." }, 401);
+      const passwordValid = await isLoginPasswordValid(request, env);
+      try {
+        await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
+      } catch {
+        return json({ reply: "Request protection is temporarily unavailable. Please try again later." }, 503);
+      }
+      if (!passwordValid) {
+        return json({ reply: "Authentication failed." }, 401);
+      }
     }
 
     const contentType = request.headers.get("Content-Type") || "";
