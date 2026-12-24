@@ -45,14 +45,14 @@ Set these as Cloudflare Pages secrets, not frontend variables:
 
 Bindings:
 
-- `JARVIS_DB` — D1 database used by the fail-closed rate limiter, login lockout, and saved conversation history. If this binding is missing or D1 errors, chat and history requests are refused. Apply `migrations/0001_memory_platform.sql`, `migrations/0002_rate_limits.sql`, `migrations/0003_conversation_messages_index.sql`, and `migrations/0004_rate_limits_index.sql` to the `jarvis-memory` database before deploying code that depends on the `rate_limits`, `conversations`, and `conversation_messages` tables. The `0003` and `0004` indexes are idempotent and stay on the D1 free tier.
+- `JARVIS_DB` — D1 database used by the fail-closed rate limiter, login lockout, and saved conversation history. If this binding is missing or D1 errors, chat and history requests are refused. Production deploys apply `migrations/0001_memory_platform.sql`, `migrations/0002_rate_limits.sql`, `migrations/0003_conversation_messages_index.sql`, and `migrations/0004_rate_limits_index.sql` to the `jarvis-memory` database automatically. The `0003` and `0004` indexes are idempotent and stay on the D1 free tier.
 - `AI` — Workers AI binding used as the last chat fallback. Documented in `wrangler.toml` as `[ai] binding = "AI"`. Enable it later on the free plan in the Pages project bindings if it is not already present.
 
 Chat uses Groq's `openai/gpt-oss-120b` model first, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. If Groq fails, is rate-limited, or is out of quota, the Function tries Gemini `gemini-3.5-flash-lite`, then Workers AI `@cf/meta/llama-3.1-8b-instruct`. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
 
 Spoken replies use the browser's built-in speech synthesis and follow the selected voice language. When English (UK) is selected, playback prefers a calm British male voice when one is available. They do not call a paid text-to-speech API.
 
-The GitHub deploy workflow `.github/workflows/deploy-cloudflare.yml` is disabled. Leave it disabled while the live site is meant to stay offline. Do not deploy this app to Cloudflare Pages, Netlify, or anywhere else until the owner chooses to bring it back.
+Pushes to `main` deploy production automatically through `.github/workflows/deploy-cloudflare.yml`. That workflow runs `npm run verify`, applies D1 migrations with `npx wrangler d1 migrations apply jarvis-memory --remote`, then deploys Cloudflare Pages. Stay on the Cloudflare Pages free plan.
 
 The repository's current Git history is about 1.1 MB. `node_modules/`, `dist/`, and generated Cloudflare bundles are excluded from Git, keeping dependencies and deployment output out of source history.
 

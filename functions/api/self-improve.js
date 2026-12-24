@@ -15,8 +15,10 @@ const WORKFLOW_FILE = 'self-improve.yml';
 const MAX_REQUEST_CHARS = 2_000;
 const DISPATCH_TIMEOUT_MS = 15_000;
 const DISPATCH_CAP = 3;
+const IP_DISPATCH_WINDOW_MS = 10 * 60 * 1000;
 const GLOBAL_DISPATCH_CAP = 10;
 const GLOBAL_DISPATCH_KEY = 'self-improve-global:daily';
+const GLOBAL_DISPATCH_WINDOW_MS = 24 * 60 * 60 * 1000;
 const GLOBAL_DISPATCH_RETRY_AFTER_SECONDS = 86_400;
 
 const json = (payload, status = 200, extraHeaders = {}) => new Response(JSON.stringify(payload), {
@@ -42,18 +44,71 @@ export function onRequest() {
   });
 }
 
-async function countRecentSuccessfulAuth(db, ipHash) {
-  const row = await db.prepare(
-    "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-10 minutes')"
-  ).bind(ipHash).first();
-  return Number(row?.total || 0);
+function sqliteUtc(date = new Date()) {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-async function countRecentGlobalDispatches(db) {
-  const row = await db.prepare(
-    "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-1 day')"
-  ).bind(GLOBAL_DISPATCH_KEY).first();
-  return Number(row?.total || 0);
+function parseSqliteUtc(value) {
+  if (typeof value !== 'string' || value.length < 19) return NaN;
+  const iso = value.charAt(10) === 'T' ? value : `${value.slice(0, 10)}T${value.slice(11)}`;
+  return Date.parse(/Z$|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`);
+}
+
+async function reserveDispatchSlot(db, key, windowMs, cap) {
+  const attemptedAt = sqliteUtc();
+  const cutoff = sqliteUtc(new Date(Date.now() - windowMs));
+  const result = await db.prepare(
+    `INSERT INTO auth_attempts (ip_hash, attempted_at, succeeded)
+     SELECT ?, ?, 1
+     WHERE (
+       SELECT COUNT(*) FROM auth_attempts
+       WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= ?
+     ) < ?`
+  ).bind(key, attemptedAt, key, cutoff, cap).run();
+  if (Number(result?.meta?.changes || 0) < 1) return null;
+  const rowid = Number(result?.meta?.last_row_id);
+  return {
+    key,
+    attemptedAt,
+    rowid: Number.isFinite(rowid) && rowid > 0 ? rowid : null
+  };
+}
+
+async function releaseDispatchSlot(db, reservation) {
+  if (!reservation) return;
+  if (reservation.rowid) {
+    await db.prepare('DELETE FROM auth_attempts WHERE rowid = ?').bind(reservation.rowid).run();
+    return;
+  }
+  await db.prepare(
+    'DELETE FROM auth_attempts WHERE ip_hash = ? AND attempted_at = ? AND succeeded = 1'
+  ).bind(reservation.key, reservation.attemptedAt).run();
+}
+
+async function releaseReservedDispatchSlots(db, ...reservations) {
+  for (const reservation of reservations) {
+    try {
+      await releaseDispatchSlot(db, reservation);
+    } catch (error) {
+      console.error('J.A.R.V.I.S. could not roll back a self-improvement quota reservation.', error);
+    }
+  }
+}
+
+async function globalDispatchRetryAfterSeconds(db) {
+  try {
+    const cutoff = sqliteUtc(new Date(Date.now() - GLOBAL_DISPATCH_WINDOW_MS));
+    const row = await db.prepare(
+      `SELECT MIN(attempted_at) AS oldest
+       FROM auth_attempts
+       WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= ?`
+    ).bind(GLOBAL_DISPATCH_KEY, cutoff).first();
+    const oldestMs = parseSqliteUtc(row?.oldest);
+    if (!Number.isFinite(oldestMs)) return GLOBAL_DISPATCH_RETRY_AFTER_SECONDS;
+    return Math.max(1, Math.ceil((oldestMs + GLOBAL_DISPATCH_WINDOW_MS - Date.now()) / 1000));
+  } catch {
+    return GLOBAL_DISPATCH_RETRY_AFTER_SECONDS;
+  }
 }
 
 async function dispatchWorkflow(token, improvementRequest) {
@@ -132,27 +187,40 @@ export async function onRequestPost({ request, env = {} }) {
       if (!passwordValid) return json({ error: 'Authentication failed.' }, 401);
     }
 
+    let globalReservation = null;
+    let ipReservation = null;
     try {
       await pruneExpiredAuthAttempts(env.JARVIS_DB, quotaKey);
-      await recordAuthAttempt(env.JARVIS_DB, quotaKey, true);
-      if (await countRecentSuccessfulAuth(env.JARVIS_DB, quotaKey) > DISPATCH_CAP) {
-        return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
-      }
-    } catch {
-      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
-    }
-
-    try {
       await pruneExpiredAuthAttempts(env.JARVIS_DB, GLOBAL_DISPATCH_KEY);
-      if (await countRecentGlobalDispatches(env.JARVIS_DB) >= GLOBAL_DISPATCH_CAP) {
+
+      globalReservation = await reserveDispatchSlot(
+        env.JARVIS_DB,
+        GLOBAL_DISPATCH_KEY,
+        GLOBAL_DISPATCH_WINDOW_MS,
+        GLOBAL_DISPATCH_CAP
+      );
+      if (!globalReservation) {
+        const retryAfter = await globalDispatchRetryAfterSeconds(env.JARVIS_DB);
         return json(
           { error: 'Self-improvement is limited to 10 requests per 24 hours across all clients.' },
           429,
-          { 'Retry-After': String(GLOBAL_DISPATCH_RETRY_AFTER_SECONDS) }
+          { 'Retry-After': String(retryAfter) }
         );
       }
-      await recordAuthAttempt(env.JARVIS_DB, GLOBAL_DISPATCH_KEY, true);
+
+      ipReservation = await reserveDispatchSlot(
+        env.JARVIS_DB,
+        quotaKey,
+        IP_DISPATCH_WINDOW_MS,
+        DISPATCH_CAP
+      );
+      if (!ipReservation) {
+        await releaseReservedDispatchSlots(env.JARVIS_DB, globalReservation);
+        globalReservation = null;
+        return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
+      }
     } catch {
+      await releaseReservedDispatchSlots(env.JARVIS_DB, globalReservation, ipReservation);
       return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
     }
 
@@ -160,9 +228,13 @@ export async function onRequestPost({ request, env = {} }) {
     try {
       dispatch = await dispatchWorkflow(env.JARVIS_DISPATCH_TOKEN, improvementRequest);
     } catch {
+      await releaseReservedDispatchSlots(env.JARVIS_DB, globalReservation, ipReservation);
       return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
     }
-    if (dispatch.status !== 204) return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
+    if (dispatch.status !== 204) {
+      await releaseReservedDispatchSlots(env.JARVIS_DB, globalReservation, ipReservation);
+      return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
+    }
 
     try {
       await env.JARVIS_DB.prepare(`INSERT INTO tool_audit_events (id, tool_name, action, approval_status, request_summary, result_summary, executed_at)

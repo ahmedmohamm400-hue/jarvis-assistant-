@@ -327,9 +327,130 @@ test('self-improvement allows 10 global daily dispatches and rejects the 11th fr
     env
   });
   assert.equal(blocked.status, 429);
-  assert.equal(blocked.headers.get('Retry-After'), '86400');
+  const oldest = quotaRows(db, GLOBAL_DISPATCH_KEY).map((row) => row.attempted_at).sort()[0];
+  const expectedRetryAfter = Math.max(1, Math.ceil((Date.parse(`${oldest.replace(' ', 'T')}Z`) + 86_400_000 - Date.now()) / 1000));
+  const retryAfter = Number(blocked.headers.get('Retry-After'));
+  assert.equal(Number.isFinite(retryAfter), true);
+  assert.ok(Math.abs(retryAfter - expectedRetryAfter) <= 2);
   assert.match((await blocked.json()).error, /10 requests per 24 hours/);
   assert.equal(githubDispatches, 10);
+});
+
+test('atomic global daily reservation rejects the 11th dispatch using the oldest in-window attempted_at', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const oldestAt = new Date(Date.now() - 2 * 60 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  for (let index = 1; index <= 10; index += 1) {
+    db.authAttempts.push({
+      rowid: index,
+      ip_hash: GLOBAL_DISPATCH_KEY,
+      succeeded: 1,
+      attempted_at: index === 1
+        ? oldestAt
+        : new Date(Date.now() - (90 - index) * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+    });
+  }
+  let githubDispatches = 0;
+  globalThis.fetch = async (url) => {
+    if (new URL(String(url)).hostname === 'api.github.com') githubDispatches += 1;
+    return new Response(null, { status: 204 });
+  };
+
+  const blocked = await onRequestPost({
+    request: requestFromIp('203.0.113.61'),
+    env
+  });
+  assert.equal(blocked.status, 429);
+  const expectedRetryAfter = Math.max(1, Math.ceil((Date.parse(`${oldestAt.replace(' ', 'T')}Z`) + 86_400_000 - Date.now()) / 1000));
+  const retryAfter = Number(blocked.headers.get('Retry-After'));
+  assert.ok(Math.abs(retryAfter - expectedRetryAfter) <= 2);
+  assert.ok(retryAfter < 86_400);
+  assert.equal(githubDispatches, 0);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 10);
+});
+
+test('global daily cap rejection happens before recording per-IP quota', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const attemptedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  for (let index = 1; index <= 10; index += 1) {
+    db.authAttempts.push({
+      rowid: index,
+      ip_hash: GLOBAL_DISPATCH_KEY,
+      succeeded: 1,
+      attempted_at: attemptedAt
+    });
+  }
+  const request = requestFromIp('192.0.2.88');
+  const quotaKey = await selfImproveQuotaKey(request);
+  globalThis.fetch = async () => assert.fail('must not dispatch after the global daily cap');
+
+  const blocked = await onRequestPost({ request, env });
+  assert.equal(blocked.status, 429);
+  assert.equal(quotaRows(db, quotaKey).length, 0);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 10);
+});
+
+test('a non-204 GitHub dispatch rolls back reserved global and per-IP quota so a retry succeeds', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const requestIp = '198.51.100.80';
+  const quotaKey = await selfImproveQuotaKey(requestFromIp(requestIp));
+  let githubStatus = 500;
+  globalThis.fetch = async (url) => {
+    if (new URL(String(url)).hostname === 'api.github.com') {
+      return new Response(null, { status: githubStatus });
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  const failed = await onRequestPost({
+    request: requestFromIp(requestIp),
+    env
+  });
+  assert.equal(failed.status, 502);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 0);
+  assert.equal(quotaRows(db, quotaKey).length, 0);
+
+  githubStatus = 204;
+  const retry = await onRequestPost({
+    request: requestFromIp(requestIp),
+    env
+  });
+  assert.equal(retry.status, 202);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 1);
+  assert.equal(quotaRows(db, quotaKey).length, 1);
+});
+
+test('a thrown GitHub dispatch error rolls back reserved global and per-IP quota so a retry succeeds', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const requestIp = '198.51.100.81';
+  const quotaKey = await selfImproveQuotaKey(requestFromIp(requestIp));
+  let shouldThrow = true;
+  globalThis.fetch = async (url) => {
+    if (new URL(String(url)).hostname === 'api.github.com' && shouldThrow) {
+      throw new Error('github unavailable');
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  const failed = await onRequestPost({
+    request: requestFromIp(requestIp),
+    env
+  });
+  assert.equal(failed.status, 502);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 0);
+  assert.equal(quotaRows(db, quotaKey).length, 0);
+
+  shouldThrow = false;
+  const retry = await onRequestPost({
+    request: requestFromIp(requestIp),
+    env
+  });
+  assert.equal(retry.status, 202);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 1);
+  assert.equal(quotaRows(db, quotaKey).length, 1);
 });
 
 test('invalid and short self-improvement requests do not consume the global daily cap', async () => {
