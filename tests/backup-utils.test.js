@@ -15,6 +15,18 @@ import {
 } from "../backup-utils.js";
 import { createMemoryStorage } from "./d1-mock.js";
 
+test("full local reset removes the one-time history import flag", () => {
+  const storage = createMemoryStorage({
+    jarvis_conversationHistory: "[]",
+    jarvis_historyImported: "true",
+    unrelated: "keep-me"
+  });
+  clearJarvisStorage(storage);
+  assert.equal(storage.getItem("jarvis_historyImported"), null);
+  assert.equal(storage.getItem("jarvis_conversationHistory"), null);
+  assert.equal(storage.getItem("unrelated"), "keep-me");
+});
+
 test("backup keys include conversation history and voice language", () => {
   assert.ok(BACKUP_KEYS.includes("conversationHistory"));
   assert.ok(BACKUP_KEYS.includes("voiceLanguage"));

@@ -1,7 +1,7 @@
 import {
-  hashClientIp,
   isAuthLockedOut,
   isLoginPasswordValid,
+  loginLockoutKey,
   pruneExpiredAuthAttempts,
   recordAuthAttempt
 } from "../../lib/auth.js";
@@ -38,9 +38,9 @@ export function onRequest() {
   });
 }
 
-function originAllowed(request) {
+function originAllowed(request, { requireOrigin = false } = {}) {
   const origin = request.headers.get("Origin");
-  if (!origin) return true;
+  if (!origin) return !requireOrigin;
   try {
     return new URL(origin).origin === new URL(request.url).origin;
   } catch {
@@ -48,8 +48,8 @@ function originAllowed(request) {
   }
 }
 
-async function authorize(request, env) {
-  if (!originAllowed(request)) {
+async function authorize(request, env, { requireOrigin = false } = {}) {
+  if (!originAllowed(request, { requireOrigin })) {
     return json({ error: "This endpoint only accepts requests from the J.A.R.V.I.S. website." }, 403);
   }
 
@@ -66,7 +66,7 @@ async function authorize(request, env) {
 
   let ipHash;
   try {
-    ipHash = `history:${await hashClientIp(request)}`;
+    ipHash = await loginLockoutKey(request);
     await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
     if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
       return json({ error: "Too many failed attempts. Try again in 15 minutes." }, 429);
@@ -119,7 +119,7 @@ function readLimit(request) {
 
 export async function onRequestGet({ request, env = {} }) {
   try {
-    const denied = await authorize(request, env);
+    const denied = await authorize(request, env, { requireOrigin: false });
     if (denied) return denied;
     const messages = await listConversationMessages(env.JARVIS_DB, readLimit(request));
     return json({ messages });
@@ -130,7 +130,7 @@ export async function onRequestGet({ request, env = {} }) {
 
 export async function onRequestPost({ request, env = {} }) {
   try {
-    const denied = await authorize(request, env);
+    const denied = await authorize(request, env, { requireOrigin: true });
     if (denied) return denied;
     const parsed = await readJsonBody(request);
     if (parsed.error) return parsed.error;
@@ -143,7 +143,7 @@ export async function onRequestPost({ request, env = {} }) {
 
 export async function onRequestDelete({ request, env = {} }) {
   try {
-    const denied = await authorize(request, env);
+    const denied = await authorize(request, env, { requireOrigin: true });
     if (denied) return denied;
     await clearConversationHistory(env.JARVIS_DB);
     return json({ messages: [] });

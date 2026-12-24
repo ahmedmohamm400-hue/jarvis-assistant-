@@ -16,7 +16,13 @@ import {
   voiceMatchesLanguage
 } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
-import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
+import {
+  appendConversationTurn,
+  cleanConversationHistory,
+  clearConversationAfterServerConfirm,
+  HISTORY_IMPORTED_STORAGE_KEY,
+  shouldImportLocalHistory
+} from './conversation-utils.js';
 import {
   BACKUP_KEYS,
   cleanFocusSessions,
@@ -458,7 +464,8 @@ async function restoreSavedConversation() {
   try {
     const current = await readHistoryResponse(await fetch('/api/history', { headers: chatAuthHeaders() }));
     let messages = Array.isArray(current.messages) ? current.messages : [];
-    if (localHistory.length) {
+    const historyImported = storage.get(HISTORY_IMPORTED_STORAGE_KEY, false) === true;
+    if (shouldImportLocalHistory({ messages, localHistory, historyImported })) {
       const imported = await readHistoryResponse(await fetch('/api/history', {
         method: 'POST',
         headers: chatAuthHeaders(),
@@ -466,6 +473,7 @@ async function restoreSavedConversation() {
       }));
       if (Array.isArray(imported.messages)) messages = imported.messages;
     }
+    storage.set(HISTORY_IMPORTED_STORAGE_KEY, true);
     applySavedConversation(messages);
     setLoginStatus(messages.length
       ? 'Chat unlocked. Saved conversation history is loaded from the server.'
@@ -478,27 +486,35 @@ async function restoreSavedConversation() {
 
 async function clearSavedConversation({ confirmMessage, successMessage, resetReadyState = false } = {}) {
   if (!window.confirm(confirmMessage || 'Clear the saved conversation history?')) return;
-  conversationHistory = [];
-  savedConversation = [];
-  storage.set('conversationHistory', []);
-  renderConversationLog([]);
-  if (resetReadyState) {
-    lastReply = '';
-    renderResponse('All systems are ready. What would you like me to do?');
+  try {
+    await clearConversationAfterServerConfirm({
+      loginPassword,
+      deleteServerHistory: async () => {
+        await readHistoryResponse(await fetch('/api/history', {
+          method: 'DELETE',
+          headers: chatAuthHeaders()
+        }));
+      },
+      wipeLocal: () => {
+        conversationHistory = [];
+        savedConversation = [];
+        storage.set('conversationHistory', []);
+        renderConversationLog([]);
+        if (resetReadyState) {
+          lastReply = '';
+          renderResponse('All systems are ready. What would you like me to do?');
+        }
+      }
+    });
+  } catch (error) {
+    showToast(error?.message || 'I could not clear the saved conversation history.', 'error');
+    return;
   }
   if (!loginPassword) {
     respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false });
     return;
   }
-  try {
-    await readHistoryResponse(await fetch('/api/history', {
-      method: 'DELETE',
-      headers: chatAuthHeaders()
-    }));
-    respond(successMessage || 'Saved conversation history cleared.', { speak: false });
-  } catch (error) {
-    respond(error?.message || 'I could not clear the saved conversation history.', { speak: false });
-  }
+  respond(successMessage || 'Saved conversation history cleared.', { speak: false });
 }
 
 function renderResponse(message, sources = []) {

@@ -2,6 +2,7 @@ import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { onRequest, onRequestDelete, onRequestGet, onRequestPost } from "../functions/api/history.js";
 import { onRequestPost as chat } from "../functions/api/chat.js";
+import { onRequestPost as selfImprove } from "../functions/api/self-improve.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const originalFetch = globalThis.fetch;
@@ -96,6 +97,55 @@ test("history rejects cross-origin reads", async () => {
   assert.equal(response.status, 403);
 });
 
+test("GET /api/history allows a missing Origin header and still rejects mismatched origins", async () => {
+  const env = envWith();
+  const missing = await onRequestGet({
+    request: new Request("https://jarvis.example/api/history", {
+      headers: {
+        Authorization: "Bearer test-login-password",
+        "CF-Connecting-IP": "203.0.113.55"
+      }
+    }),
+    env
+  });
+  assert.equal(missing.status, 200);
+
+  const mismatched = await onRequestGet({
+    request: makeRequest("/api/history", { headers: { Origin: "https://attacker.example" } }),
+    env
+  });
+  assert.equal(mismatched.status, 403);
+});
+
+test("POST and DELETE /api/history reject a missing Origin header", async () => {
+  const env = envWith();
+  const missingPost = await onRequestPost({
+    request: new Request("https://jarvis.example/api/history", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-login-password",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.55"
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] })
+    }),
+    env
+  });
+  assert.equal(missingPost.status, 403);
+
+  const missingDelete = await onRequestDelete({
+    request: new Request("https://jarvis.example/api/history", {
+      method: "DELETE",
+      headers: {
+        Authorization: "Bearer test-login-password",
+        "CF-Connecting-IP": "203.0.113.55"
+      }
+    }),
+    env
+  });
+  assert.equal(missingDelete.status, 403);
+});
+
 test("history lockout triggers after repeated failed passwords", async () => {
   const db = createD1Mock();
   const env = envWith(db);
@@ -112,6 +162,59 @@ test("history lockout triggers after repeated failed passwords", async () => {
   });
   assert.equal(locked.status, 429);
   assert.match((await locked.json()).error, /Too many failed attempts/);
+});
+
+test("failed logins on one endpoint count toward lockout on another", async () => {
+  const db = createD1Mock();
+  const env = {
+    ...envWith(db),
+    JARVIS_DISPATCH_TOKEN: "dispatch-token"
+  };
+  globalThis.fetch = async () => assert.fail("must not dispatch or call chat providers after lockout");
+
+  for (let index = 0; index < 3; index += 1) {
+    const failedChat = await chat({
+      request: makeRequest("/api/chat", {
+        method: "POST",
+        body: { message: "Hello" },
+        headers: { Authorization: "Bearer wrong-password" }
+      }),
+      env
+    });
+    assert.equal(failedChat.status, 401);
+  }
+  for (let index = 0; index < 2; index += 1) {
+    const failedHistory = await onRequestGet({
+      request: makeRequest("/api/history", { headers: { Authorization: "Bearer wrong-password" } }),
+      env
+    });
+    assert.equal(failedHistory.status, 401);
+  }
+
+  const lockedHistory = await onRequestGet({ request: makeRequest("/api/history"), env });
+  assert.equal(lockedHistory.status, 429);
+
+  const lockedChat = await chat({
+    request: makeRequest("/api/chat", { method: "POST", body: { message: "Hello" } }),
+    env
+  });
+  assert.equal(lockedChat.status, 429);
+
+  const lockedSelfImprove = await selfImprove({
+    request: new Request("https://jarvis.example/api/self-improve", {
+      method: "POST",
+      headers: {
+        Origin: "https://jarvis.example",
+        "Content-Type": "application/json",
+        Authorization: "Bearer test-login-password",
+        "CF-Connecting-IP": "203.0.113.55"
+      },
+      body: JSON.stringify({ request: "Improve the command interface" })
+    }),
+    env
+  });
+  assert.equal(lockedSelfImprove.status, 429);
+  assert.equal(db.authAttempts.filter((row) => row.succeeded === 0 && String(row.ip_hash).startsWith("login:")).length, 5);
 });
 
 test("history rate limiter refuses requests when D1 is failing", async () => {

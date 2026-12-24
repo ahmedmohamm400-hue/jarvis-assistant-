@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getRateLimitStatus, isRateLimited } from "../lib/rate-limit.js";
+import { getRateLimitStatus, isRateLimited, pruneExpiredRateLimits } from "../lib/rate-limit.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const request = new Request("https://jarvis.example/api/chat", {
@@ -34,4 +34,19 @@ test("rate limiter counts concurrent requests atomically", async () => {
   assert.equal(results.filter((status) => status === "ok").length, 20);
   assert.equal(results.filter((status) => status === "limited").length, 5);
   assert.equal(db.authAttempts.length, 0);
+});
+
+test("rate limiter prunes expired rows without dropping the current window", async () => {
+  const db = createD1Mock();
+  db.rateLimits.set("chat:stale", {
+    window_id: "2020-01-01T00:00",
+    request_count: 4,
+    updated_at: "2020-01-01 00:00:00"
+  });
+  const env = { JARVIS_DB: db };
+  assert.equal(await getRateLimitStatus({ request, env }, "chat"), "ok");
+  assert.equal(db.rateLimits.has("chat:stale"), false);
+  assert.equal(db.rateLimits.size, 1);
+  await pruneExpiredRateLimits(db);
+  assert.equal(db.rateLimits.size, 1);
 });
