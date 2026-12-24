@@ -39,6 +39,12 @@ import {
   clearJarvisStorage,
   restoreBackupValues
 } from './backup-utils.js';
+import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js';
+import {
+  createMicAudioMonitor,
+  prefersReducedMotion,
+  speechBoundaryPulseStrength
+} from './orb-audio.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -179,6 +185,13 @@ const speechSentenceQueue = createSpeechSentenceQueue();
 let streamedReplyText = '';
 let reminderTimer = null;
 let assistantModeTimer = null;
+let micAudioMonitor = null;
+let micAudioMonitorGeneration = 0;
+let micAudioMonitorStarting = false;
+let micAudioMonitorDisabled = false;
+const reducedMotionQuery = typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-reduced-motion: reduce)')
+  : { matches: false };
 
 const assistantModes = {
   idle: ['STANDBY', 'SYSTEM IDLE · STANDING BY'],
@@ -215,6 +228,72 @@ function returnToIdle(delay = 0) {
     assistantModeTimer = null;
     setAssistantMode('idle');
   }, delay);
+}
+
+function audioReactiveMotionAllowed() {
+  return !prefersReducedMotion(reducedMotionQuery);
+}
+
+async function stopListeningAudioMonitor() {
+  micAudioMonitorGeneration += 1;
+  micAudioMonitorStarting = false;
+  const session = micAudioMonitor;
+  micAudioMonitor = null;
+  resetAudioReactive();
+  if (!session || typeof session.stop !== 'function') return;
+  try {
+    await session.stop();
+  } catch (error) {
+    console.warn('J.A.R.V.I.S. could not close the microphone analyser.', error);
+  }
+}
+
+async function startListeningAudioMonitor() {
+  if (micAudioMonitorDisabled || !audioReactiveMotionAllowed() || !voiceSessionActive) return;
+  if (micAudioMonitor?.active || micAudioMonitorStarting) return;
+  micAudioMonitorStarting = true;
+  const generation = ++micAudioMonitorGeneration;
+  try {
+    const session = await createMicAudioMonitor({
+      reducedMotion: !audioReactiveMotionAllowed(),
+      onLevel: (level) => {
+        if (generation !== micAudioMonitorGeneration) return;
+        setAudioLevel(level);
+      }
+    });
+    if (generation !== micAudioMonitorGeneration || !voiceSessionActive || !audioReactiveMotionAllowed()) {
+      if (session && typeof session.stop === 'function') await session.stop();
+      return;
+    }
+    micAudioMonitor = session;
+  } catch (error) {
+    micAudioMonitor = null;
+    resetAudioReactive();
+    console.warn('J.A.R.V.I.S. microphone analyser is unavailable; using the procedural orb.', error);
+  } finally {
+    if (generation === micAudioMonitorGeneration) micAudioMonitorStarting = false;
+  }
+}
+
+function resetSpeechBoundaryPulse() {
+  resetAudioReactive();
+}
+
+function attachSpeechBoundaryPulse(utterance, generation) {
+  if (!utterance) return;
+  utterance.onboundary = (event) => {
+    if (generation !== speechGeneration || !audioReactiveMotionAllowed()) return;
+    pulseSpeechBoundary(speechBoundaryPulseStrength(event));
+  };
+}
+
+function handleReducedMotionChange() {
+  if (!audioReactiveMotionAllowed()) {
+    void stopListeningAudioMonitor();
+    resetSpeechBoundaryPulse();
+    return;
+  }
+  if (voiceSessionActive && recognition) void startListeningAudioMonitor();
 }
 
 function isResearchRequest(message) {
@@ -887,6 +966,7 @@ function cancelSpeechPlayback() {
   speechSentenceQueue.cancel();
   notifyStreamingSpeechWaiters();
   stopSpeechInterruptionListener();
+  resetSpeechBoundaryPulse();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
 }
@@ -895,6 +975,7 @@ function bargeInVoiceSession({ listen = true, prompt = '' } = {}) {
   abortActiveChat('barge-in');
   chatStreamActive = false;
   cancelSpeechPlayback();
+  void stopListeningAudioMonitor();
   setChatBusy(false);
   if (!voiceSessionActive) {
     setAssistantMode('responding', 'VOICE OUTPUT STOPPED');
@@ -936,6 +1017,7 @@ function playSpeechChunk(chunk, generation, voice) {
     utterance.lang = voiceLanguage || voice?.lang || 'en-GB';
     utterance.rate = speechRate;
     utterance.pitch = speechPitch;
+    attachSpeechBoundaryPulse(utterance, generation);
 
     let settled = false;
     let watchdog = null;
@@ -943,6 +1025,7 @@ function playSpeechChunk(chunk, generation, voice) {
       if (settled) return;
       settled = true;
       if (watchdog !== null) window.clearTimeout(watchdog);
+      resetSpeechBoundaryPulse();
       resolve({
         played: played && generation === speechGeneration,
         error: String(error || '')
@@ -1741,6 +1824,7 @@ function stopVoiceSession() {
   voiceSessionActive = false;
   voiceInputPending = false;
   cancelSpeechPlayback();
+  void stopListeningAudioMonitor();
   if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
   voiceRestartTimer = null;
   const activeRecognition = recognition;
@@ -1780,6 +1864,7 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       updateVoiceButton();
       setAssistantMode('listening');
+      void startListeningAudioMonitor();
     };
 
     activeRecognition.onresult = (event) => {
@@ -1800,12 +1885,15 @@ function startVoiceRecognition() {
       } else if (error !== 'aborted') {
         setAssistantMode('responding', 'VOICE INPUT INTERRUPTED · RESTARTING');
       }
+      if (error === 'audio-capture') micAudioMonitorDisabled = true;
+      if (error !== 'no-speech') void stopListeningAudioMonitor();
       // For recoverable errors, onend below restarts the recognizer automatically.
     };
 
     activeRecognition.onend = () => {
       if (recognition !== activeRecognition) return;
       recognition = null;
+      void stopListeningAudioMonitor();
       const transcript = messageInput?.value?.trim() || '';
       if (transcript) setText('voice-transcript', `HEARD · ${transcript}`);
       voiceInputPending = false;
@@ -1829,6 +1917,7 @@ function startVoiceRecognition() {
   } catch (error) {
     recognition = null;
     voiceInputPending = false;
+    void stopListeningAudioMonitor();
     console.warn('J.A.R.V.I.S. could not start voice recognition.', error);
     stopVoiceSession();
     respond('I could not start the microphone. Check Safari microphone permission and try again.');
@@ -1863,6 +1952,7 @@ bind('mic-button', 'click', () => {
     cancelSpeechPlayback();
 
     voiceSessionActive = true;
+    micAudioMonitorDisabled = false;
     updateVoiceButton();
     startVoiceRecognition();
   } catch (error) {
@@ -1981,7 +2071,14 @@ window.addEventListener('pagehide', () => {
     activeRecognition.stop();
   }
   cancelSpeechPlayback();
+  void stopListeningAudioMonitor();
 });
+
+if (typeof reducedMotionQuery.addEventListener === 'function') {
+  reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
+} else if (typeof reducedMotionQuery.addListener === 'function') {
+  reducedMotionQuery.addListener(handleReducedMotionChange);
+}
 
 const voiceToggle = $('voice-toggle');
 if (voiceToggle) {

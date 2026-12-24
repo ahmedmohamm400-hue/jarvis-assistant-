@@ -81,6 +81,8 @@ test("canvas orb hides leftover plasma and draws a JARVIS HUD", () => {
   assert.match(orb, /drawSegmentedRings/);
   assert.match(orb, /drawCornerBrackets/);
   assert.match(orb, /drawWaveform/);
+  assert.match(orb, /setAudioLevel/);
+  assert.match(orb, /pulseSpeechBoundary/);
   assert.match(orb, /plasma\.hidden = true/);
   assert.match(orb, /prefers-reduced-motion: reduce/);
   assert.match(orb, /document\.hidden/);
