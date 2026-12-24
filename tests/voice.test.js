@@ -13,7 +13,8 @@ import {
   rankSpeechVoices,
   voiceMatchesLanguage,
   SPEECH_CHUNK_MAX,
-  SPEECH_CHUNK_MIN
+  SPEECH_CHUNK_MIN,
+  speechChunkWatchdogMs
 } from "../voice-utils.js";
 
 test("combines all speech result segments into one command", () => {
@@ -262,6 +263,17 @@ test("truncates overly long speech at a clean sentence boundary", () => {
   assert.ok(cleaned.length <= 80);
   assert.match(cleaned, /Ready\.$/);
   assert.equal(cleaned.includes("trailing"), false);
+});
+
+test("speech watchdog leaves enough time for a 220-character chunk at slow rates", () => {
+  const chunk = "A".repeat(SPEECH_CHUNK_MAX);
+  assert.equal(chunk.length, 220);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.7) > 35_000);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.93) > 25_000);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.7) >= 32_000);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.93) >= 25_000);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.7) < 60_000);
+  assert.ok(speechChunkWatchdogMs(chunk, 0.93) < 60_000);
 });
 
 test("recognizes direct speech interruption commands without matching ordinary conversation", () => {

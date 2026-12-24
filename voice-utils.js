@@ -370,8 +370,11 @@ export function chunkSpeechText(text, maxChars = SPEECH_CHUNK_MAX) {
 export function speechChunkWatchdogMs(text, rate = JARVIS_SPEECH_RATE) {
   const length = String(text ?? '').length;
   const safeRate = clampSpeechRate(rate);
-  const estimated = Math.ceil((length / (11 * safeRate)) * 1_000) + 2_400;
-  return Math.min(14_000, Math.max(3_200, estimated));
+  // Conservative 8 chars/sec plus startup/pause headroom so slow speech is not cancelled mid-chunk.
+  const estimated = Math.ceil((length / (8 * safeRate)) * 1_000) + 4_000;
+  const scaledCap = Math.ceil((SPEECH_CHUNK_MAX / (8 * safeRate)) * 1_000) + 8_000;
+  const ceiling = Math.max(32_000, scaledCap);
+  return Math.min(ceiling, Math.max(3_200, estimated));
 }
 
 export function isStopSpeechCommand(transcript) {

@@ -162,15 +162,58 @@ export function clearBackupKeys(storage) {
   for (const key of BACKUP_KEYS) storage.removeItem(`${STORAGE_PREFIX}${key}`);
 }
 
-export function restoreBackupValues(values, { clearBackupKeys: clearKeys, set } = {}) {
-  if (typeof clearKeys !== 'function' || typeof set !== 'function') return false;
-  clearKeys();
-  if (!values || typeof values !== 'object' || Array.isArray(values)) return true;
-  for (const key of BACKUP_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
-    if (!set(key, values[key])) return false;
+export function snapshotJarvisStorage(storage) {
+  const snapshot = {};
+  if (!storage || typeof storage.getItem !== 'function') return snapshot;
+  for (const key of listJarvisStorageKeys(storage)) {
+    const value = storage.getItem(key);
+    if (typeof value === 'string') snapshot[key] = value;
   }
-  return true;
+  return snapshot;
+}
+
+export function restoreJarvisStorageSnapshot(storage, snapshot) {
+  if (!storage || typeof storage.setItem !== 'function') return false;
+  try {
+    clearJarvisStorage(storage);
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return true;
+    for (const [key, value] of Object.entries(snapshot)) {
+      if (typeof key === 'string' && key.startsWith(STORAGE_PREFIX) && typeof value === 'string') {
+        storage.setItem(key, value);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function restoreBackupValues(values, { clearBackupKeys: clearKeys, set, storage } = {}) {
+  if (typeof clearKeys !== 'function' || typeof set !== 'function') return false;
+  const snapshot = storage ? snapshotJarvisStorage(storage) : null;
+  const rollback = () => {
+    if (storage && snapshot) restoreJarvisStorageSnapshot(storage, snapshot);
+  };
+  try {
+    clearKeys();
+    if (!values || typeof values !== 'object' || Array.isArray(values)) return true;
+    for (const key of BACKUP_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
+      try {
+        if (!set(key, values[key])) {
+          rollback();
+          return false;
+        }
+      } catch {
+        rollback();
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    rollback();
+    return false;
+  }
 }
 
 export function collectBackupPayload(storage) {

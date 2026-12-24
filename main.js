@@ -833,8 +833,10 @@ async function talk(message) {
       const failureReply = `I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`;
       if (voiceSessionActive) await respond(failureReply);
       else respond(failureReply);
-      setAssistantMode('error');
-      returnToIdle(3_500);
+      if (!speakReplies) {
+        setAssistantMode('error');
+        returnToIdle(3_500);
+      }
     }
   } finally {
     window.clearTimeout(timeout);
@@ -1122,6 +1124,7 @@ bind('calendar-form', 'submit', (event) => {
 });
 
 bind('briefing-button', 'click', () => {
+  void unlockSpeechAudio();
   setAssistantMode('thinking', 'ASSEMBLING YOUR LOCAL DAILY BRIEFING');
   const now = new Date();
   const pending = state.tasks.filter((task) => !task.done);
@@ -2024,6 +2027,7 @@ bind('import-data-file', 'change', async (event) => {
     const restoredFocusTimer = cleanFocusTimer(data.focusTimer);
     if (restoredFocusTimer) values.focusTimer = restoredFocusTimer;
     const restored = restoreBackupValues(values, {
+      storage: localStorage,
       clearBackupKeys: () => clearBackupKeys(localStorage),
       set: (key, value) => storage.set(key, value)
     });

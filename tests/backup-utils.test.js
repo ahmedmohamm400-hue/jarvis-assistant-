@@ -110,10 +110,67 @@ test("backup restore reports storage.set failure without treating the write as s
   const restored = restoreBackupValues(
     { notes: [{ id: "n1", title: "New note", body: "", createdAt: 1, pinned: false }] },
     {
+      storage,
       clearBackupKeys: () => clearBackupKeys(storage),
       set: () => false
     }
   );
   assert.equal(restored, false);
-  assert.equal(storage.getItem("jarvis_notes"), null);
+  assert.deepEqual(JSON.parse(storage.getItem("jarvis_notes")), [{ title: "Old note" }]);
+});
+
+test("backup restore rolls back existing jarvis_ keys when a write fails or throws mid-restore", () => {
+  const original = {
+    jarvis_notes: JSON.stringify([{ title: "Old note" }]),
+    jarvis_tasks: JSON.stringify([{ id: "t0", text: "Old task", done: false }]),
+    jarvis_theme: JSON.stringify("dark"),
+    jarvis_extraFutureKey: JSON.stringify({ leftover: true }),
+    unrelated: "keep-me"
+  };
+
+  const failedWrite = createMemoryStorage({ ...original });
+  const restoredFalse = restoreBackupValues(
+    {
+      tasks: [{ id: "t1", text: "Restored task", done: false }],
+      notes: [{ id: "n1", title: "New note", body: "", createdAt: 1, pinned: false }]
+    },
+    {
+      storage: failedWrite,
+      clearBackupKeys: () => clearBackupKeys(failedWrite),
+      set: (key, value) => {
+        if (key === "notes") return false;
+        failedWrite.setItem(`jarvis_${key}`, JSON.stringify(value));
+        return true;
+      }
+    }
+  );
+  assert.equal(restoredFalse, false);
+  assert.equal(failedWrite.getItem("jarvis_notes"), original.jarvis_notes);
+  assert.equal(failedWrite.getItem("jarvis_tasks"), original.jarvis_tasks);
+  assert.equal(failedWrite.getItem("jarvis_theme"), original.jarvis_theme);
+  assert.equal(failedWrite.getItem("jarvis_extraFutureKey"), original.jarvis_extraFutureKey);
+  assert.equal(failedWrite.getItem("unrelated"), "keep-me");
+
+  const thrownWrite = createMemoryStorage({ ...original });
+  const restoredThrow = restoreBackupValues(
+    {
+      tasks: [{ id: "t1", text: "Restored task", done: false }],
+      notes: [{ id: "n1", title: "New note", body: "", createdAt: 1, pinned: false }]
+    },
+    {
+      storage: thrownWrite,
+      clearBackupKeys: () => clearBackupKeys(thrownWrite),
+      set: (key, value) => {
+        if (key === "notes") throw new Error("QuotaExceededError");
+        thrownWrite.setItem(`jarvis_${key}`, JSON.stringify(value));
+        return true;
+      }
+    }
+  );
+  assert.equal(restoredThrow, false);
+  assert.equal(thrownWrite.getItem("jarvis_notes"), original.jarvis_notes);
+  assert.equal(thrownWrite.getItem("jarvis_tasks"), original.jarvis_tasks);
+  assert.equal(thrownWrite.getItem("jarvis_theme"), original.jarvis_theme);
+  assert.equal(thrownWrite.getItem("jarvis_extraFutureKey"), original.jarvis_extraFutureKey);
+  assert.equal(thrownWrite.getItem("unrelated"), "keep-me");
 });
