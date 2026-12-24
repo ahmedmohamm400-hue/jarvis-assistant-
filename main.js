@@ -11,7 +11,9 @@ import {
   cleanJournal,
   cleanNotes,
   cleanVoiceLanguage,
-  clearJarvisStorage
+  clearBackupKeys,
+  clearJarvisStorage,
+  restoreBackupValues
 } from './backup-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
@@ -1815,21 +1817,30 @@ bind('import-data-file', 'change', async (event) => {
     if (payload?.app !== 'J.A.R.V.I.S.' || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) throw new Error('This is not a J.A.R.V.I.S. backup.');
     if (!window.confirm('Restore this backup? Existing J.A.R.V.I.S. data on this device will be replaced.')) { event.target.value = ''; return; }
     const data = payload.data;
-    if (Array.isArray(data.memories)) storage.set('memories', cleanMemories(data.memories));
-    if (Array.isArray(data.tasks)) storage.set('tasks', cleanTasks(data.tasks));
-    if (Array.isArray(data.transactions)) storage.set('transactions', cleanTransactions(data.transactions));
-    if (Array.isArray(data.reminders)) storage.set('reminders', cleanReminders(data.reminders));
-    if (Array.isArray(data.notes)) storage.set('notes', cleanNotes(data.notes));
-    if (Array.isArray(data.goals)) storage.set('goals', cleanGoals(data.goals));
-    if (Array.isArray(data.habits)) storage.set('habits', cleanHabits(data.habits));
-    if (Array.isArray(data.journal)) storage.set('journal', cleanJournal(data.journal));
-    if (Array.isArray(data.focusSessions)) storage.set('focusSessions', cleanFocusSessions(data.focusSessions));
-    if (Array.isArray(data.conversationHistory)) storage.set('conversationHistory', cleanConversationHistory(data.conversationHistory));
-    if (typeof data.speakReplies === 'boolean') storage.set('speakReplies', data.speakReplies);
-    if (data.theme === 'light' || data.theme === 'dark') storage.set('theme', data.theme);
-    if (typeof data.voiceLanguage === 'string') storage.set('voiceLanguage', cleanVoiceLanguage(data.voiceLanguage));
+    const values = {};
+    if (Array.isArray(data.memories)) values.memories = cleanMemories(data.memories);
+    if (Array.isArray(data.tasks)) values.tasks = cleanTasks(data.tasks);
+    if (Array.isArray(data.transactions)) values.transactions = cleanTransactions(data.transactions);
+    if (Array.isArray(data.reminders)) values.reminders = cleanReminders(data.reminders);
+    if (Array.isArray(data.notes)) values.notes = cleanNotes(data.notes);
+    if (Array.isArray(data.goals)) values.goals = cleanGoals(data.goals);
+    if (Array.isArray(data.habits)) values.habits = cleanHabits(data.habits);
+    if (Array.isArray(data.journal)) values.journal = cleanJournal(data.journal);
+    if (Array.isArray(data.focusSessions)) values.focusSessions = cleanFocusSessions(data.focusSessions);
+    if (Array.isArray(data.conversationHistory)) values.conversationHistory = cleanConversationHistory(data.conversationHistory);
+    if (typeof data.speakReplies === 'boolean') values.speakReplies = data.speakReplies;
+    if (data.theme === 'light' || data.theme === 'dark') values.theme = data.theme;
+    if (typeof data.voiceLanguage === 'string') values.voiceLanguage = cleanVoiceLanguage(data.voiceLanguage);
     const restoredFocusTimer = cleanFocusTimer(data.focusTimer);
-    if (restoredFocusTimer) storage.set('focusTimer', restoredFocusTimer);
+    if (restoredFocusTimer) values.focusTimer = restoredFocusTimer;
+    const restored = restoreBackupValues(values, {
+      clearBackupKeys: () => clearBackupKeys(localStorage),
+      set: (key, value) => storage.set(key, value)
+    });
+    if (!restored) {
+      showToast('Could not restore this backup. Check available browser storage.', 'error');
+      return;
+    }
     showToast('Backup restored. Reloading your workspace…', 'success');
     window.setTimeout(() => window.location.reload(), 700);
   } catch (error) { showToast(error?.message || 'Could not read this backup.'); }

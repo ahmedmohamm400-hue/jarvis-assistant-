@@ -1,7 +1,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { onRequestPost } from '../functions/api/self-improve.js';
-import { onRequestGet } from '../functions/api/health.js';
+import { onRequest as onSelfImproveRequest, onRequestPost } from '../functions/api/self-improve.js';
+import { onRequest as onHealthRequest, onRequestGet } from '../functions/api/health.js';
 import { createD1Mock } from './d1-mock.js';
 
 const originalFetch = globalThis.fetch;
@@ -89,8 +89,82 @@ test('self-improvement dispatches with the configured token and times out a hang
   assert.equal(response.status, 502);
 });
 
+test('self-improvement still returns 202 when the audit write fails after a successful dispatch', async () => {
+  const db = createD1Mock();
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    const statement = originalPrepare(sql);
+    if (String(sql).includes('INSERT INTO tool_audit_events')) {
+      return {
+        bind() { return this; },
+        async run() { throw new Error('d1 audit write failed'); }
+      };
+    }
+    return statement;
+  };
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  const response = await onRequestPost({
+    request: makeRequest({ request: 'Improve the command interface' }),
+    env: configuredEnv(db)
+  });
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).status, 'queued');
+});
+
 test('health endpoint returns a minimal healthy status', async () => {
   const response = await onRequestGet();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.' });
+});
+
+function dispatchSelfImprove(request, env = {}) {
+  const handlers = { POST: onRequestPost };
+  const handler = handlers[request.method] || onSelfImproveRequest;
+  return handler({ request, env });
+}
+
+function dispatchHealth(request) {
+  const handlers = { GET: onRequestGet };
+  const handler = handlers[request.method] || onHealthRequest;
+  return handler({ request });
+}
+
+test('unsupported self-improvement methods return 405 JSON instead of falling through', async () => {
+  for (const method of ['GET', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
+    const response = await dispatchSelfImprove(new Request('https://jarvis.example/api/self-improve', { method }));
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('Content-Type'), 'application/json; charset=utf-8');
+    assert.equal(response.headers.get('Allow'), 'POST');
+    assert.equal(response.headers.get('Cache-Control'), 'no-store, max-age=0');
+    assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.deepEqual(await response.json(), { error: 'Method not allowed.' });
+  }
+});
+
+test('POST /api/self-improve still uses onRequestPost rather than the 405 fallback', async () => {
+  const request = new Request('https://jarvis.example/api/self-improve', {
+    method: 'POST',
+    headers: { Origin: 'https://jarvis.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ request: 'Improve the command interface' })
+  });
+  const response = await dispatchSelfImprove(request);
+  assert.equal(response.status, 503);
+});
+
+test('unsupported health methods return 405 JSON instead of falling through', async () => {
+  for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
+    const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method }));
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('Content-Type'), 'application/json; charset=utf-8');
+    assert.equal(response.headers.get('Allow'), 'GET');
+    assert.equal(response.headers.get('Cache-Control'), 'no-store, max-age=0');
+    assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.deepEqual(await response.json(), { error: 'Method not allowed.' });
+  }
+});
+
+test('GET /api/health still uses onRequestGet rather than the 405 fallback', async () => {
+  const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method: 'GET' }));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: 'ok', service: 'J.A.R.V.I.S.' });
 });

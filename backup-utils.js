@@ -150,6 +150,22 @@ export function clearJarvisStorage(storage) {
   for (const key of listJarvisStorageKeys(storage)) storage.removeItem(key);
 }
 
+export function clearBackupKeys(storage) {
+  if (!storage || typeof storage.removeItem !== 'function') return;
+  for (const key of BACKUP_KEYS) storage.removeItem(`${STORAGE_PREFIX}${key}`);
+}
+
+export function restoreBackupValues(values, { clearBackupKeys: clearKeys, set } = {}) {
+  if (typeof clearKeys !== 'function' || typeof set !== 'function') return false;
+  clearKeys();
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return true;
+  for (const key of BACKUP_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
+    if (!set(key, values[key])) return false;
+  }
+  return true;
+}
+
 export function collectBackupPayload(storage) {
   const payload = { app: 'J.A.R.V.I.S.', version: 2, exportedAt: new Date().toISOString(), data: {} };
   for (const key of BACKUP_KEYS) {

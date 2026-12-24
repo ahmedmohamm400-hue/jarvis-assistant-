@@ -19,6 +19,18 @@ const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
 });
 
+export function onRequest() {
+  return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
+    status: 405,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      Allow: 'POST',
+      'Cache-Control': 'no-store, max-age=0',
+      'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
 async function countRecentSuccessfulAuth(db, ipHash) {
   const row = await db.prepare(
     "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-10 minutes')"
@@ -115,9 +127,13 @@ export async function onRequestPost({ request, env = {} }) {
     }
     if (dispatch.status !== 204) return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
 
-    await env.JARVIS_DB.prepare(`INSERT INTO tool_audit_events (id, tool_name, action, approval_status, request_summary, result_summary, executed_at)
-      VALUES (?, 'self-improvement', 'workflow_dispatch', 'executed', ?, 'GitHub Actions workflow queued', CURRENT_TIMESTAMP)`)
-      .bind(crypto.randomUUID(), `Autonomous code change request (${improvementRequest.length} characters)`).run();
+    try {
+      await env.JARVIS_DB.prepare(`INSERT INTO tool_audit_events (id, tool_name, action, approval_status, request_summary, result_summary, executed_at)
+        VALUES (?, 'self-improvement', 'workflow_dispatch', 'executed', ?, 'GitHub Actions workflow queued', CURRENT_TIMESTAMP)`)
+        .bind(crypto.randomUUID(), `Autonomous code change request (${improvementRequest.length} characters)`).run();
+    } catch (error) {
+      console.error('J.A.R.V.I.S. could not record the self-improvement audit event.', error);
+    }
 
     return json({ status: 'queued', message: 'The self-improvement workflow has been queued.', workflow_url: `https://github.com/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}` }, 202);
   } catch (error) {
