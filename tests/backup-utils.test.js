@@ -19,10 +19,12 @@ test("full local reset removes the one-time history import flag", () => {
   const storage = createMemoryStorage({
     jarvis_conversationHistory: "[]",
     jarvis_historyImported: "true",
+    jarvis_memoriesImported: "true",
     unrelated: "keep-me"
   });
   clearJarvisStorage(storage);
   assert.equal(storage.getItem("jarvis_historyImported"), null);
+  assert.equal(storage.getItem("jarvis_memoriesImported"), null);
   assert.equal(storage.getItem("jarvis_conversationHistory"), null);
   assert.equal(storage.getItem("unrelated"), "keep-me");
 });

@@ -5,6 +5,7 @@ import { isAuthRequired } from "../lib/auth.js";
 import { onRequestGet as healthGet } from "../functions/api/health.js";
 import { onRequestPost as chatPost } from "../functions/api/chat.js";
 import { onRequestDelete, onRequestGet as historyGet, onRequestPost as historyPost } from "../functions/api/history.js";
+import { onRequestDelete as memoriesDelete, onRequestGet as memoriesGet, onRequestPost as memoriesPost } from "../functions/api/memories.js";
 import { onRequestPost as selfImprovePost } from "../functions/api/self-improve.js";
 import { createD1Mock } from "./d1-mock.js";
 
@@ -72,7 +73,7 @@ test("health reports authRequired false by default on production and preview", a
   assert.deepEqual(await locked.json(), { status: "ok", service: "J.A.R.V.I.S.", authRequired: true });
 });
 
-test("production and preview chat, history, and self-improve work without a password by default", async () => {
+test("production and preview chat, history, memories, and self-improve work without a password by default", async () => {
   const db = createD1Mock();
   const env = envWith({ db, password: "" });
   globalThis.fetch = async (url) => {
@@ -107,6 +108,27 @@ test("production and preview chat, history, and self-improve work without a pass
       env
     });
     assert.equal(cleared.status, 200);
+
+    const memories = await memoriesGet({
+      request: requestFor(`https://${host}/api/memories`),
+      env
+    });
+    assert.equal(memories.status, 200);
+
+    const savedMemory = await memoriesPost({
+      request: requestFor(`https://${host}/api/memories`, {
+        method: "POST",
+        body: { memory: { id: "preview-memory", text: "Prefers concise answers", category: "preferences" } }
+      }),
+      env
+    });
+    assert.equal(savedMemory.status, 200);
+
+    const clearedMemories = await memoriesDelete({
+      request: requestFor(`https://${host}/api/memories?all=1`, { method: "DELETE" }),
+      env
+    });
+    assert.equal(clearedMemories.status, 200);
 
     const lab = await selfImprovePost({
       request: requestFor(`https://${host}/api/self-improve`, {
@@ -149,6 +171,16 @@ test("open endpoints still reject missing or bad Origin and fail closed without 
   });
   assert.equal(missingHistoryOrigin.status, 403);
 
+  const missingMemoriesOrigin = await memoriesPost({
+    request: requestFor(`https://${PRODUCTION_HOST}/api/memories`, {
+      method: "POST",
+      body: { memory: { text: "Prefers concise answers" } },
+      origin: ""
+    }),
+    env
+  });
+  assert.equal(missingMemoriesOrigin.status, 403);
+
   const missingDb = await chatPost({
     request: requestFor(`https://${PRODUCTION_HOST}/api/chat`, { method: "POST", body: { message: "Hello" } }),
     env: { ...env, JARVIS_DB: undefined }
@@ -171,6 +203,12 @@ test("JARVIS_REQUIRE_AUTH restores fail-closed password checks", async () => {
     env
   });
   assert.equal(missingHistoryPassword.status, 401);
+
+  const missingMemoriesPassword = await memoriesGet({
+    request: requestFor(`https://${PRODUCTION_HOST}/api/memories`),
+    env
+  });
+  assert.equal(missingMemoriesPassword.status, 401);
 
   const unsetPassword = await chatPost({
     request: requestFor(`https://${PRODUCTION_HOST}/api/chat`, { method: "POST", body: { message: "Hello" } }),

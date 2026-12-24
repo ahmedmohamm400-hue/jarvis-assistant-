@@ -207,6 +207,23 @@ test("memory vault exposes searchable, categorized and pinnable local memories",
   assert.match(js, /button\.dataset\.memoryAction === 'edit'/);
 });
 
+test("memory vault hydrates from D1 and syncs add, edit, delete, and clear actions", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /async function restoreSavedMemories\(/);
+  assert.match(js, /fetch\('\/api\/memories'/);
+  assert.match(js, /shouldImportLocalMemories\(\{ memories, localMemories, memoriesImported \}\)/);
+  assert.match(js, /MEMORIES_IMPORTED_STORAGE_KEY/);
+  assert.match(js, /storage\.set\(MEMORIES_IMPORTED_STORAGE_KEY, true\)/);
+  assert.match(js, /void restoreSavedMemories\(\)/);
+  assert.match(js, /syncMemoryUpsert\(/);
+  assert.match(js, /await syncMemoryDelete\(memory\.id\)/);
+  assert.match(js, /\/api\/memories\?all=1/);
+  const clearer = js.slice(js.indexOf("async function clearAllLocalData("), js.indexOf("function renderResponse("));
+  const deleteIndex = clearer.indexOf("/api/memories?all=1");
+  const wipeIndex = clearer.indexOf("clearJarvisStorage(localStorage)");
+  assert.ok(deleteIndex > -1 && wipeIndex > deleteIndex);
+});
+
 test("chat UI explains provider-reported token use without exposing plan balances", () => {
   assert.match(html, /id="chat-usage"/);
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");

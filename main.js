@@ -17,7 +17,17 @@ import {
   VOICE_PREVIEW_LINE,
   voiceMatchesLanguage
 } from './voice-utils.js';
-import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
+import {
+  canonicalMemoryText,
+  clearMemoriesAfterServerConfirm,
+  inferMemoryCategory,
+  MAX_MEMORIES,
+  MEMORIES_IMPORTED_STORAGE_KEY,
+  MEMORY_CATEGORIES,
+  parseRememberCommand,
+  selectRelevantMemories,
+  shouldImportLocalMemories
+} from './memory-utils.js';
 import {
   appendConversationTurn,
   capSavedConversation,
@@ -53,7 +63,6 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_PREFIX = 'jarvis_';
-const MAX_MEMORIES = 200;
 const MAX_TASKS = 300;
 const MAX_TRANSACTIONS = 500;
 const MAX_REMINDERS = 100;
@@ -619,6 +628,168 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
   respond(successMessage || 'Saved conversation history cleared.', { speak: false });
 }
 
+function memoryAuthHeaders() {
+  return loginPassword
+    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPassword}` }
+    : { 'Content-Type': 'application/json' };
+}
+
+function applySavedMemories(memories) {
+  state.memories = cleanMemories(memories);
+  storage.set('memories', state.memories);
+  setText('memory-stat', String(state.memories.length));
+  renderMemories();
+}
+
+async function readMemoriesResponse(response) {
+  let data = {};
+  try { data = await response.json(); } catch { data = {}; }
+  if (response.status === 401) {
+    loginPassword = '';
+    if (chatAuthRequired === false) {
+      chatAuthRequired = true;
+      const loginForm = $('login-form');
+      if (loginForm) loginForm.hidden = false;
+    }
+    setLoginStatus('Authentication failed. Enter the login password again.');
+    $('login-password')?.focus();
+  }
+  if (!response.ok) {
+    const message = typeof data.error === 'string' ? data.error : `The memory service returned error ${response.status}.`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+async function restoreSavedMemories() {
+  if (!isChatUnlocked()) return;
+  const localMemories = cleanMemories(storage.get('memories', []));
+  try {
+    const current = await readMemoriesResponse(await fetch('/api/memories', { headers: memoryAuthHeaders() }));
+    let memories = Array.isArray(current.memories) ? current.memories : [];
+    const memoriesImported = storage.get(MEMORIES_IMPORTED_STORAGE_KEY, false) === true;
+    if (shouldImportLocalMemories({ memories, localMemories, memoriesImported })) {
+      const imported = await readMemoriesResponse(await fetch('/api/memories', {
+        method: 'POST',
+        headers: memoryAuthHeaders(),
+        body: JSON.stringify({ memories: localMemories, importLocal: true })
+      }));
+      if (Array.isArray(imported.memories)) memories = imported.memories;
+    }
+    storage.set(MEMORIES_IMPORTED_STORAGE_KEY, true);
+    applySavedMemories(memories);
+  } catch (error) {
+    applySavedMemories(localMemories);
+    console.warn('J.A.R.V.I.S. could not load saved memories from the server.', error);
+  }
+}
+
+async function syncMemoryUpsert(memory) {
+  if (!isChatUnlocked()) return false;
+  try {
+    const saved = await readMemoriesResponse(await fetch('/api/memories', {
+      method: 'POST',
+      headers: memoryAuthHeaders(),
+      body: JSON.stringify({ memory })
+    }));
+    if (Array.isArray(saved.memories)) applySavedMemories(saved.memories);
+    return true;
+  } catch (error) {
+    console.warn('J.A.R.V.I.S. could not sync that memory to the server.', error);
+    return false;
+  }
+}
+
+async function syncMemoryDelete(id) {
+  await clearMemoriesAfterServerConfirm({
+    loginPassword,
+    chatUnlocked: isChatUnlocked(),
+    deleteServerMemories: async () => {
+      await readMemoriesResponse(await fetch(`/api/memories?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: memoryAuthHeaders()
+      }));
+    },
+    wipeLocal: () => {
+      state.memories = state.memories.filter((item) => item.id !== id);
+      storage.set('memories', state.memories);
+    }
+  });
+}
+
+async function handleMemoryAction(event) {
+  const button = event.target.closest?.('button[data-memory-action]');
+  if (!button) return;
+  const memory = state.memories.find((item) => item.id === button.dataset.memoryId);
+  if (!memory) return;
+  const previous = state.memories;
+  if (button.dataset.memoryAction === 'pin') {
+    state.memories = state.memories.map((item) => item.id === memory.id ? { ...item, pinned: !item.pinned } : item);
+    if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
+    setText('memory-stat', String(state.memories.length));
+    renderMemories();
+    const updated = state.memories.find((item) => item.id === memory.id);
+    if (updated) void syncMemoryUpsert(updated);
+    return;
+  }
+  if (button.dataset.memoryAction === 'edit') {
+    const updated = window.prompt('Edit this saved memory:', memory.text);
+    if (updated === null) return;
+    const text = asText(updated, 300);
+    if (!text) {
+      respond('A memory cannot be empty, Sir.');
+      return;
+    }
+    const canonical = canonicalMemoryText(text);
+    if (state.memories.some((item) => item.id !== memory.id && canonicalMemoryText(item.text) === canonical)) {
+      respond('That memory is already saved, Sir.');
+      return;
+    }
+    state.memories = state.memories.map((item) => item.id === memory.id
+      ? { ...item, text, category: inferMemoryCategory(text), createdAt: Date.now() }
+      : item);
+    if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
+    setText('memory-stat', String(state.memories.length));
+    renderMemories();
+    const next = state.memories.find((item) => item.id === memory.id);
+    if (next) void syncMemoryUpsert(next);
+    return;
+  }
+  if (button.dataset.memoryAction === 'remove') {
+    try {
+      await syncMemoryDelete(memory.id);
+    } catch (error) {
+      state.memories = previous;
+      showToast(error?.message || 'I could not delete that memory from the server.', 'error');
+      return;
+    }
+    setText('memory-stat', String(state.memories.length));
+    renderMemories();
+  }
+}
+
+async function clearAllLocalData() {
+  if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? This cannot be undone. Export a backup first if you need one.')) return;
+  try {
+    await clearMemoriesAfterServerConfirm({
+      loginPassword,
+      chatUnlocked: isChatUnlocked(),
+      deleteServerMemories: async () => {
+        await readMemoriesResponse(await fetch('/api/memories?all=1', {
+          method: 'DELETE',
+          headers: memoryAuthHeaders()
+        }));
+      },
+      wipeLocal: () => {}
+    });
+  } catch (error) {
+    showToast(error?.message || 'I could not clear saved memories from the server.', 'error');
+    return;
+  }
+  clearJarvisStorage(localStorage);
+  showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
+}
+
 function renderResponse(message, sources = []) {
   const element = $('response');
   if (!element) return;
@@ -866,6 +1037,7 @@ async function syncChatAccessFromHealth() {
   if (loginForm) loginForm.hidden = true;
   setLoginStatus('Chat is ready. Loading saved conversation history…');
   await restoreSavedConversation();
+  await restoreSavedMemories();
 }
 
 function setLoginStatus(message) {
@@ -1204,8 +1376,8 @@ async function talk(message) {
       respond('Certainly, Sir. What would you like me to remember?');
       return;
     }
-    const canonical = memoryCommand.content.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-    if (state.memories.some((item) => item.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+    const canonical = canonicalMemoryText(memoryCommand.content);
+    if (state.memories.some((item) => canonicalMemoryText(item.text) === canonical)) {
       respond('That is already in your memory vault, Sir.');
       return;
     }
@@ -1213,13 +1385,14 @@ async function talk(message) {
       respond('Your memory vault is full. Remove an older entry before saving another, Sir.');
       return;
     }
-    const nextMemories = [...state.memories, {
+    const memory = {
       id: createId(),
       text: memoryCommand.content,
       category: inferMemoryCategory(memoryCommand.content),
       pinned: false,
       createdAt: Date.now()
-    }];
+    };
+    const nextMemories = [...state.memories, memory];
     if (!storage.set('memories', nextMemories)) {
       respond('I could not save that memory in this browser. No save has been confirmed, Sir.');
       return;
@@ -1227,7 +1400,10 @@ async function talk(message) {
     state.memories = cleanMemories(nextMemories);
     setText('memory-stat', String(state.memories.length));
     renderMemories();
-    respond('Saved to your J.A.R.V.I.S. memory vault on this browser, Sir. It will remain available here on future visits. Cloud synchronisation is not enabled yet.');
+    const synced = await syncMemoryUpsert(memory);
+    respond(synced
+      ? 'Saved to your J.A.R.V.I.S. memory vault, Sir. It will stay in sync across your devices.'
+      : 'Saved to your J.A.R.V.I.S. memory vault on this browser, Sir. I could not reach the sync service, so this copy stays on this device for now.');
     return;
   }
 
@@ -1372,6 +1548,7 @@ bind('login-form', 'submit', (event) => {
   if (input) input.value = '';
   setLoginStatus('Chat unlocked. Loading saved conversation history…');
   void restoreSavedConversation();
+  void restoreSavedMemories();
 });
 
 bind('chat-form', 'submit', (event) => {
@@ -1451,13 +1628,13 @@ bind('memory-form', 'submit', (event) => {
     return;
   }
 
-  const canonical = value.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-  if (state.memories.some((memory) => memory.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
+  const canonical = canonicalMemoryText(value);
+  if (state.memories.some((memory) => canonicalMemoryText(memory.text) === canonical)) {
     respond('That is already in your memory vault, Sir.');
     return;
   }
   const previous = state.memories;
-  state.memories = [...previous, {
+  const memory = {
     id: createId(),
     text: value,
     category: MEMORY_CATEGORIES.includes($('memory-category')?.value)
@@ -1465,43 +1642,17 @@ bind('memory-form', 'submit', (event) => {
       : inferMemoryCategory(value),
     pinned: false,
     createdAt: Date.now()
-  }];
+  };
+  state.memories = [...previous, memory];
   if (!saveState('memories')) { state.memories = previous; renderMemories(); return; }
   if (input) input.value = '';
   setText('memory-stat', String(state.memories.length));
   renderMemories();
+  void syncMemoryUpsert(memory);
 });
 
 bind('memory-list', 'click', (event) => {
-  const button = event.target.closest?.('button[data-memory-action]');
-  if (!button) return;
-  const memory = state.memories.find((item) => item.id === button.dataset.memoryId);
-  if (!memory) return;
-  const previous = state.memories;
-  if (button.dataset.memoryAction === 'pin') {
-    state.memories = state.memories.map((item) => item.id === memory.id ? { ...item, pinned: !item.pinned } : item);
-  } else if (button.dataset.memoryAction === 'edit') {
-    const updated = window.prompt('Edit this saved memory:', memory.text);
-    if (updated === null) return;
-    const text = asText(updated, 300);
-    if (!text) {
-      respond('A memory cannot be empty, Sir.');
-      return;
-    }
-    const canonical = text.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-    if (state.memories.some((item) => item.id !== memory.id && item.text.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === canonical)) {
-      respond('That memory is already saved, Sir.');
-      return;
-    }
-    state.memories = state.memories.map((item) => item.id === memory.id
-      ? { ...item, text, category: inferMemoryCategory(text), createdAt: Date.now() }
-      : item);
-  } else if (button.dataset.memoryAction === 'remove') {
-    state.memories = state.memories.filter((item) => item.id !== memory.id);
-  } else return;
-  if (!saveState('memories')) state.memories = previous;
-  setText('memory-stat', String(state.memories.length));
-  renderMemories();
+  void handleMemoryAction(event);
 });
 
 bind('task-form', 'submit', (event) => {
@@ -2600,12 +2751,11 @@ bind('import-data-file', 'change', async (event) => {
   finally { event.target.value = ''; }
 });
 bind('clear-data', 'click', () => {
-  if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? This cannot be undone. Export a backup first if you need one.')) return;
-  clearJarvisStorage(localStorage);
-  showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
+  void clearAllLocalData();
 });
 
 applyLocalConversationFallback();
 void syncChatAccessFromHealth();
+void restoreSavedMemories();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });
