@@ -188,6 +188,7 @@ let assistantModeTimer = null;
 let micAudioMonitor = null;
 let micAudioMonitorGeneration = 0;
 let micAudioMonitorStarting = false;
+let micAudioMonitorDisabled = false;
 const reducedMotionQuery = typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-reduced-motion: reduce)')
   : { matches: false };
@@ -248,7 +249,7 @@ async function stopListeningAudioMonitor() {
 }
 
 async function startListeningAudioMonitor() {
-  if (!audioReactiveMotionAllowed() || !voiceSessionActive) return;
+  if (micAudioMonitorDisabled || !audioReactiveMotionAllowed() || !voiceSessionActive) return;
   if (micAudioMonitor?.active || micAudioMonitorStarting) return;
   micAudioMonitorStarting = true;
   const generation = ++micAudioMonitorGeneration;
@@ -1884,6 +1885,7 @@ function startVoiceRecognition() {
       } else if (error !== 'aborted') {
         setAssistantMode('responding', 'VOICE INPUT INTERRUPTED · RESTARTING');
       }
+      if (error === 'audio-capture') micAudioMonitorDisabled = true;
       if (error !== 'no-speech') void stopListeningAudioMonitor();
       // For recoverable errors, onend below restarts the recognizer automatically.
     };
@@ -1912,7 +1914,6 @@ function startVoiceRecognition() {
     };
 
     activeRecognition.start();
-    void startListeningAudioMonitor();
   } catch (error) {
     recognition = null;
     voiceInputPending = false;
@@ -1951,6 +1952,7 @@ bind('mic-button', 'click', () => {
     cancelSpeechPlayback();
 
     voiceSessionActive = true;
+    micAudioMonitorDisabled = false;
     updateVoiceButton();
     startVoiceRecognition();
   } catch (error) {

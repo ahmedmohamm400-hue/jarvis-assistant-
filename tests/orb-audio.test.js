@@ -123,7 +123,10 @@ test("listening starts a silent-fail microphone analyser and always releases tra
   assert.match(main, /void stopListeningAudioMonitor\(\)/);
   assert.match(main, /window\.addEventListener\('pagehide'/);
   const start = main.slice(main.indexOf("function startVoiceRecognition("), main.indexOf("bind('mic-button', 'click'"));
-  assert.match(start, /activeRecognition\.start\(\);\s+void startListeningAudioMonitor\(\);/);
+  assert.match(start, /setAssistantMode\('listening'\);\s+void startListeningAudioMonitor\(\);/);
+  assert.match(start, /activeRecognition\.start\(\);/);
+  assert.doesNotMatch(start, /activeRecognition\.start\(\);\s+void startListeningAudioMonitor\(\);/);
+  assert.match(start, /if \(error === 'audio-capture'\) micAudioMonitorDisabled = true;/);
   assert.match(start, /void stopListeningAudioMonitor\(\);/);
 });
 
