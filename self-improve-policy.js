@@ -57,7 +57,7 @@ export function validateAddedLines(diff) {
       throw new Error('The proposed change touches a protected chat, memory, credential or network data path.');
     }
     if (compact.includes('import(')) throw new Error('The proposed change contains prohibited dynamic module loading.');
-    if (compact.includes('innerHTML=') || compact.includes('outerHTML=') || compact.includes('document.write(')) {
+    if (compact.includes('innerHTML=') || compact.includes('outerHTML=') || compact.includes('insertAdjacentHTML') || compact.includes('document.write(')) {
       throw new Error('The proposed change contains unsafe HTML injection.');
     }
     if (line.toLowerCase().includes('<script') || line.toLowerCase().includes('javascript:') || compact.includes("createElement('script')") || compact.includes('createElement("script")')) {

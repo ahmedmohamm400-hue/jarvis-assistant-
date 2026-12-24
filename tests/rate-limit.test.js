@@ -1,24 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getRateLimitStatus, isRateLimited } from "../lib/rate-limit.js";
-
-function createDb({ fail = false, count = 0 } = {}) {
-  return {
-    prepare() {
-      return {
-        bind() { return this; },
-        async first() {
-          if (fail) throw new Error("d1 unavailable");
-          return { total: count };
-        },
-        async run() {
-          if (fail) throw new Error("d1 unavailable");
-          return { success: true };
-        }
-      };
-    }
-  };
-}
+import { createD1Mock } from "./d1-mock.js";
 
 const request = new Request("https://jarvis.example/api/chat", {
   headers: { "CF-Connecting-IP": "203.0.113.10" }
@@ -30,12 +13,25 @@ test("rate limiter fails closed when the D1 binding is missing", async () => {
 });
 
 test("rate limiter fails closed when D1 throws", async () => {
-  const env = { JARVIS_DB: createDb({ fail: true }) };
+  const env = { JARVIS_DB: createD1Mock({ fail: true }) };
   assert.equal(await getRateLimitStatus({ request, env }, "chat"), "unavailable");
   assert.equal(await isRateLimited({ request, env }, "chat"), true);
 });
 
 test("rate limiter allows requests under the limit and blocks excess traffic", async () => {
-  assert.equal(await getRateLimitStatus({ request, env: { JARVIS_DB: createDb({ count: 0 }) } }, "chat"), "ok");
-  assert.equal(await getRateLimitStatus({ request, env: { JARVIS_DB: createDb({ count: 20 }) } }, "chat"), "limited");
+  const db = createD1Mock();
+  const env = { JARVIS_DB: db };
+  for (let index = 0; index < 20; index += 1) {
+    assert.equal(await getRateLimitStatus({ request, env }, "chat"), "ok");
+  }
+  assert.equal(await getRateLimitStatus({ request, env }, "chat"), "limited");
+});
+
+test("rate limiter counts concurrent requests atomically", async () => {
+  const db = createD1Mock();
+  const env = { JARVIS_DB: db };
+  const results = await Promise.all(Array.from({ length: 25 }, () => getRateLimitStatus({ request, env }, "chat", 20)));
+  assert.equal(results.filter((status) => status === "ok").length, 20);
+  assert.equal(results.filter((status) => status === "limited").length, 5);
+  assert.equal(db.authAttempts.length, 0);
 });

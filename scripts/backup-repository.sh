@@ -20,6 +20,7 @@ BACKUP_ROOT="${JARVIS_BACKUP_ROOT:-$(dirname "$REPO_ROOT")/jarvis-backups}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 COMMIT="$(git rev-parse HEAD)"
 BRANCH="$(git branch --show-current)"
+RECOVERY_TAG="${JARVIS_RECOVERY_TAG:-recovery-known-good-$(date -u +%Y-%m-%d)}"
 DEST="$BACKUP_ROOT/$STAMP-$COMMIT"
 
 mkdir -p "$DEST"
@@ -35,7 +36,7 @@ UTC timestamp: $STAMP
 Repository: $(git config --get remote.origin.url || printf 'origin remote not configured')
 Original branch: $BRANCH
 Commit: $COMMIT
-Recovery tag: recovery-known-good-2026-12-22
+Recovery tag: $RECOVERY_TAG
 Working tree: clean
 Contents: repository.bundle (full Git history and refs), source.tar.gz (source snapshot)
 Secrets: intentionally excluded; restore credentials separately through the relevant provider.

@@ -1,27 +1,50 @@
+import {
+  hashClientIp,
+  isAuthLockedOut,
+  isLoginPasswordValid,
+  pruneExpiredAuthAttempts,
+  recordAuthAttempt
+} from '../../lib/auth.js';
+import { getRateLimitStatus } from '../../lib/rate-limit.js';
+
 const REPO_OWNER = 'ahmedmohamm400-hue';
 const REPO_NAME = 'jarvis-assistant-';
 const WORKFLOW_FILE = 'self-improve.yml';
 const MAX_REQUEST_CHARS = 2_000;
+const DISPATCH_TIMEOUT_MS = 15_000;
+const DISPATCH_CAP = 3;
 
 const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   status,
   headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
 });
 
-async function sha256(value) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+async function countRecentSuccessfulAuth(db, ipHash) {
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 1 AND attempted_at >= datetime('now', '-10 minutes')"
+  ).bind(ipHash).first();
+  return Number(row?.total || 0);
 }
 
-async function constantTimeEqual(left, right) {
-  const [a, b] = await Promise.all([sha256(left), sha256(right)]);
-  let mismatch = 0;
-  for (let index = 0; index < a.length; index += 1) mismatch |= a.charCodeAt(index) ^ b.charCodeAt(index);
-  return mismatch === 0;
-}
-
-async function recordAttempt(db, ipHash, succeeded) {
-  await db.prepare('INSERT INTO auth_attempts (ip_hash, succeeded) VALUES (?, ?)').bind(ipHash, succeeded ? 1 : 0).run();
+async function dispatchWorkflow(token, improvementRequest) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DISPATCH_TIMEOUT_MS);
+  try {
+    return await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+        'User-Agent': 'JARVIS-Self-Improvement'
+      },
+      body: JSON.stringify({ ref: 'main', inputs: { request: improvementRequest } }),
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function onRequestPost({ request, env = {} }) {
@@ -41,19 +64,37 @@ export async function onRequestPost({ request, env = {} }) {
       return json({ error: 'Autonomous development is not configured. Required server-side credentials or the memory database are missing.' }, 503);
     }
 
-    const ipHash = await sha256(request.headers.get('CF-Connecting-IP') || 'unknown-client');
-    await env.JARVIS_DB.prepare("DELETE FROM auth_attempts WHERE attempted_at < datetime('now', '-1 day')").run();
-    const recent = await env.JARVIS_DB.prepare("SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND attempted_at >= datetime('now', '-10 minutes')").bind(ipHash).first();
-    if (Number(recent?.total || 0) >= 3) return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
-    const attempts = await env.JARVIS_DB.prepare("SELECT COUNT(*) AS total FROM auth_attempts WHERE ip_hash = ? AND succeeded = 0 AND attempted_at >= datetime('now', '-15 minutes')").bind(ipHash).first();
-    if (Number(attempts?.total || 0) >= 5) return json({ error: 'Too many failed attempts. Try again in 15 minutes.' }, 429);
+    const rateStatus = await getRateLimitStatus({ request, env }, 'self-improve', 10);
+    if (rateStatus === 'unavailable') {
+      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
+    }
+    if (rateStatus === 'limited') return json({ error: 'Too many requests. Please wait a minute.' }, 429);
 
-    const authorization = request.headers.get('Authorization') || '';
-    const suppliedPassword = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-    const passwordValid = suppliedPassword.length > 0 && suppliedPassword.length <= 512
-      && await constantTimeEqual(suppliedPassword, env.JARVIS_LOGIN_PASSWORD);
-    await recordAttempt(env.JARVIS_DB, ipHash, passwordValid);
+    const ipHash = `self-improve:${await hashClientIp(request)}`;
+    try {
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
+      if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
+        return json({ error: 'Too many failed attempts. Try again in 15 minutes.' }, 429);
+      }
+    } catch {
+      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
+    }
+
+    const passwordValid = await isLoginPasswordValid(request, env);
+    try {
+      await recordAuthAttempt(env.JARVIS_DB, ipHash, passwordValid);
+    } catch {
+      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
+    }
     if (!passwordValid) return json({ error: 'Authentication failed.' }, 401);
+
+    try {
+      if (await countRecentSuccessfulAuth(env.JARVIS_DB, ipHash) > DISPATCH_CAP) {
+        return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
+      }
+    } catch {
+      return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
+    }
 
     const declaredLength = Number(request.headers.get('Content-Length'));
     if (Number.isFinite(declaredLength) && declaredLength > 8_192) return json({ error: 'Request is too large.' }, 413);
@@ -66,17 +107,12 @@ export async function onRequestPost({ request, env = {} }) {
       return json({ error: `Describe the improvement in 10 to ${MAX_REQUEST_CHARS} characters.` }, 400);
     }
 
-    const dispatch = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.JARVIS_DISPATCH_TOKEN}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json',
-        'User-Agent': 'JARVIS-Self-Improvement'
-      },
-      body: JSON.stringify({ ref: 'main', inputs: { request: improvementRequest } })
-    });
+    let dispatch;
+    try {
+      dispatch = await dispatchWorkflow(env.JARVIS_DISPATCH_TOKEN, improvementRequest);
+    } catch {
+      return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
+    }
     if (dispatch.status !== 204) return json({ error: 'GitHub could not start the self-improvement workflow. Check the GitHub token permissions and workflow configuration.' }, 502);
 
     await env.JARVIS_DB.prepare(`INSERT INTO tool_audit_events (id, tool_name, action, approval_status, request_summary, result_summary, executed_at)

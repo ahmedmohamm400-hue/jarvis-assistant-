@@ -47,4 +47,4 @@ jobs:
           cp .cloudflare/_routes.json dist/_routes.json
 
       - name: Deploy to Cloudflare Pages
-        run: npx --yes wrangler@4 pages deploy dist --project-name jarvis-assistant --branch "$GITHUB_REF_NAME"
+        run: npx wrangler pages deploy dist --project-name jarvis-assistant --branch "$GITHUB_REF_NAME"

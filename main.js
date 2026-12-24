@@ -1,7 +1,18 @@
 import { commandPrompts } from './commands.js';
-import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredEnglishVoice } from './voice-utils.js';
+import { getSpeechTranscript, isStopSpeechCommand, JARVIS_SPEECH_PITCH, JARVIS_SPEECH_RATE, pickPreferredVoice } from './voice-utils.js';
 import { inferMemoryCategory, MEMORY_CATEGORIES, parseRememberCommand, selectRelevantMemories } from './memory-utils.js';
 import { appendConversationTurn, cleanConversationHistory } from './conversation-utils.js';
+import {
+  BACKUP_KEYS,
+  cleanFocusSessions,
+  cleanFocusTimer,
+  cleanGoals,
+  cleanHabits,
+  cleanJournal,
+  cleanNotes,
+  cleanVoiceLanguage,
+  clearJarvisStorage
+} from './backup-utils.js';
 
 /* J.A.R.V.I.S. dashboard controller
  * Keeps the existing HTML contract while making storage, forms, chat,
@@ -112,7 +123,7 @@ let chatPending = false;
 let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
 let sessionTokenUsage = 0;
 const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
-let voiceLanguage = ['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(savedVoiceLanguage) ? savedVoiceLanguage : 'en-GB';
+let voiceLanguage = cleanVoiceLanguage(savedVoiceLanguage);
 let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
@@ -560,9 +571,9 @@ async function playSpeech(spoken) {
     const voices = await loadSpeechVoices();
     if (generation !== speechGeneration) return false;
     const utterance = new SpeechSynthesisUtterance(spoken);
-    const voice = pickPreferredEnglishVoice(voices, 'en-GB');
+    const voice = pickPreferredVoice(voices, voiceLanguage);
     if (voice) utterance.voice = voice;
-    utterance.lang = voice?.lang || 'en-GB';
+    utterance.lang = voiceLanguage || voice?.lang || 'en-GB';
     utterance.rate = JARVIS_SPEECH_RATE;
     utterance.pitch = JARVIS_SPEECH_PITCH;
 
@@ -740,7 +751,7 @@ bind('login-form', 'submit', (event) => {
   }
   loginPassword = password;
   if (input) input.value = '';
-  setLoginStatus('Chat unlocked for this browser tab. The password is not stored.');
+  setLoginStatus('Password saved for this browser tab. It will be verified when you send a chat message. The password is not stored.');
 });
 
 bind('chat-form', 'submit', (event) => {
@@ -1039,8 +1050,7 @@ if (voiceLanguageSelect) {
   voiceLanguageSelect.value = voiceLanguage;
   voiceLanguageSelect.addEventListener('change', () => {
     const nextLanguage = voiceLanguageSelect.value;
-    if (!['en-GB', 'de-DE', 'ar-SA', 'so-SO'].includes(nextLanguage)) return;
-    voiceLanguage = nextLanguage; storage.set('voiceLanguage', voiceLanguage);
+    voiceLanguage = cleanVoiceLanguage(nextLanguage); storage.set('voiceLanguage', voiceLanguage);
     setText('assistant-activity', `VOICE LANGUAGE · ${voiceLanguage}`);
   });
 }
@@ -1354,11 +1364,11 @@ startReminderChecks();
 
 /* Extended personal workspace: local-first productivity tools and command library. */
 const extended = {
-  notes: (Array.isArray(storage.get('notes', [])) ? storage.get('notes', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 70), body: asText(x.body, 1_200), createdAt: Number(x.createdAt) || Date.now(), pinned: x.pinned === true })).slice(-250),
-  goals: (Array.isArray(storage.get('goals', [])) ? storage.get('goals', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 90), progress: Math.max(0, Math.min(100, Number(x.progress) || 0)), createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.title).slice(-100),
-  habits: (Array.isArray(storage.get('habits', [])) ? storage.get('habits', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), title: asText(x.title, 70), completedDates: Array.isArray(x.completedDates) ? x.completedDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(-370) : [], createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.title).slice(-100),
-  journal: (Array.isArray(storage.get('journal', [])) ? storage.get('journal', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), date: asText(x.date, 20), text: asText(x.text, 4_000), createdAt: Number(x.createdAt) || Date.now() })).filter((x) => x.text).slice(-365),
-  focusSessions: (Array.isArray(storage.get('focusSessions', [])) ? storage.get('focusSessions', []) : []).filter((x) => x && typeof x === 'object').map((x) => ({ id: asText(x.id, 100) || createId(), date: asText(x.date, 20), minutes: Math.max(1, Math.min(180, Number(x.minutes) || 25)), completedAt: Number(x.completedAt) || Date.now() })).slice(-500)
+  notes: cleanNotes(storage.get('notes', [])),
+  goals: cleanGoals(storage.get('goals', [])),
+  habits: cleanHabits(storage.get('habits', [])),
+  journal: cleanJournal(storage.get('journal', [])),
+  focusSessions: cleanFocusSessions(storage.get('focusSessions', []))
 };
 
 function persistExtended(key) {
@@ -1786,7 +1796,7 @@ if ('IntersectionObserver' in window) {
 }
 
 /* Portable JSON backup: only the app's own, known local keys are exported or restored. */
-const backupKeys = ['memories','tasks','transactions','reminders','speakReplies','notes','goals','habits','journal','focusSessions','focusTimer','theme'];
+const backupKeys = BACKUP_KEYS;
 bind('export-data', 'click', () => {
   const payload = { app: 'J.A.R.V.I.S.', version: 2, exportedAt: new Date().toISOString(), data: {} };
   backupKeys.forEach((key) => { const raw = localStorage.getItem(`${STORAGE_PREFIX}${key}`); if (raw !== null) { try { payload.data[key] = JSON.parse(raw); } catch { /* ignore corrupt key */ } } });
@@ -1809,17 +1819,17 @@ bind('import-data-file', 'change', async (event) => {
     if (Array.isArray(data.tasks)) storage.set('tasks', cleanTasks(data.tasks));
     if (Array.isArray(data.transactions)) storage.set('transactions', cleanTransactions(data.transactions));
     if (Array.isArray(data.reminders)) storage.set('reminders', cleanReminders(data.reminders));
-    for (const key of ['notes','goals','habits','journal','focusSessions']) {
-      if (Array.isArray(data[key])) storage.set(key, data[key].filter((x) => x && typeof x === 'object').slice(-500));
-    }
+    if (Array.isArray(data.notes)) storage.set('notes', cleanNotes(data.notes));
+    if (Array.isArray(data.goals)) storage.set('goals', cleanGoals(data.goals));
+    if (Array.isArray(data.habits)) storage.set('habits', cleanHabits(data.habits));
+    if (Array.isArray(data.journal)) storage.set('journal', cleanJournal(data.journal));
+    if (Array.isArray(data.focusSessions)) storage.set('focusSessions', cleanFocusSessions(data.focusSessions));
+    if (Array.isArray(data.conversationHistory)) storage.set('conversationHistory', cleanConversationHistory(data.conversationHistory));
     if (typeof data.speakReplies === 'boolean') storage.set('speakReplies', data.speakReplies);
     if (data.theme === 'light' || data.theme === 'dark') storage.set('theme', data.theme);
-    if (data.focusTimer && typeof data.focusTimer === 'object') {
-      const minutes = Math.max(1, Math.min(180, Number(data.focusTimer.minutes) || 25));
-      const remaining = Math.max(0, Math.min(minutes * 60, Number(data.focusTimer.remaining) || 0));
-      const endsAt = Number(data.focusTimer.endsAt);
-      storage.set('focusTimer', { minutes, remaining, endsAt: Number.isFinite(endsAt) && endsAt > Date.now() ? endsAt : 0 });
-    }
+    if (typeof data.voiceLanguage === 'string') storage.set('voiceLanguage', cleanVoiceLanguage(data.voiceLanguage));
+    const restoredFocusTimer = cleanFocusTimer(data.focusTimer);
+    if (restoredFocusTimer) storage.set('focusTimer', restoredFocusTimer);
     showToast('Backup restored. Reloading your workspace…', 'success');
     window.setTimeout(() => window.location.reload(), 700);
   } catch (error) { showToast(error?.message || 'Could not read this backup.'); }
@@ -1827,7 +1837,7 @@ bind('import-data-file', 'change', async (event) => {
 });
 bind('clear-data', 'click', () => {
   if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? This cannot be undone. Export a backup first if you need one.')) return;
-  for (const key of backupKeys) localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+  clearJarvisStorage(localStorage);
   showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
 });
 

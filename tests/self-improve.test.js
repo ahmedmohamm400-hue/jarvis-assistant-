@@ -48,3 +48,7 @@ test('rejects patch headers that redirect a permitted diff to a protected file',
 test('rejects dynamic fetch targets', () => {
   assert.throws(() => validateAddedLines('+fetch(endpoint)'), /protected chat/);
 });
+
+test('rejects insertAdjacentHTML injection', () => {
+  assert.throws(() => validateAddedLines('+node.insertAdjacentHTML("beforeend", userHtml)'), /unsafe HTML injection/);
+});
