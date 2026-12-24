@@ -6,10 +6,13 @@ function minutesAgoIso(minutes) {
   return new Date(Date.now() - minutes * 60_000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
-export function createD1Mock({ fail = false } = {}) {
+export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
   const rateLimits = new Map();
   const authAttempts = [];
   const auditEvents = [];
+  const conversations = new Map();
+  const messages = [];
+  let rowid = 0;
   let chain = Promise.resolve();
 
   const enqueue = (work) => {
@@ -18,10 +21,15 @@ export function createD1Mock({ fail = false } = {}) {
     return run;
   };
 
+  const isHistoryStatement = (statement) =>
+    statement.includes('conversations') || statement.includes('conversation_messages');
+
   return {
     authAttempts,
     rateLimits,
     auditEvents,
+    conversations,
+    messages,
     prepare(sql) {
       const statement = String(sql);
       let bound = [];
@@ -33,6 +41,7 @@ export function createD1Mock({ fail = false } = {}) {
         first() {
           return enqueue(async () => {
             if (fail) throw new Error('d1 unavailable');
+            if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
             if (statement.includes('INSERT INTO rate_limits')) {
               const key = bound[0];
               const windowId = currentWindowId();
@@ -58,12 +67,41 @@ export function createD1Mock({ fail = false } = {}) {
               const total = authAttempts.filter((row) => row.ip_hash === ipHash).length;
               return { total };
             }
+            if (statement.includes('FROM conversations')) {
+              const [id, ownerId] = bound;
+              const row = conversations.get(id);
+              return row && row.owner_id === ownerId ? { id: row.id } : null;
+            }
+            if (statement.includes('COUNT(*) AS total FROM conversation_messages')) {
+              const [conversationId, ownerId] = bound;
+              return {
+                total: messages.filter((item) => item.conversation_id === conversationId && item.owner_id === ownerId).length
+              };
+            }
             return null;
+          });
+        },
+        all() {
+          return enqueue(async () => {
+            if (fail) throw new Error('d1 unavailable');
+            if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
+            if (statement.includes('FROM conversation_messages')) {
+              const [conversationId, ownerId, limit] = bound;
+              const rows = messages
+                .filter((item) => item.conversation_id === conversationId && item.owner_id === ownerId
+                  && (item.role === 'user' || item.role === 'assistant'))
+                .sort((left, right) => right.rowid - left.rowid)
+                .slice(0, Number(limit) || messages.length)
+                .map(({ rowid: _rowid, ...item }) => item);
+              return { results: rows };
+            }
+            return { results: [] };
           });
         },
         run() {
           return enqueue(async () => {
             if (fail) throw new Error('d1 unavailable');
+            if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
             if (statement.includes('INSERT INTO auth_attempts')) {
               authAttempts.push({
                 ip_hash: bound[0],
@@ -81,6 +119,55 @@ export function createD1Mock({ fail = false } = {}) {
             }
             if (statement.includes('INSERT INTO tool_audit_events')) {
               auditEvents.push({ id: bound[0], summary: bound[1] });
+            }
+            if (statement.includes('INSERT OR IGNORE INTO conversations')) {
+              const [id, ownerId, title] = bound;
+              if (!conversations.has(id)) conversations.set(id, { id, owner_id: ownerId, title });
+            }
+            if (statement.includes('INSERT OR IGNORE INTO conversation_messages')) {
+              const [id, conversationId, ownerId, clientMessageId, role, content, sourceRefs] = bound;
+              const duplicate = clientMessageId
+                && messages.some((item) => item.owner_id === ownerId && item.client_message_id === clientMessageId);
+              if (!duplicate) {
+                rowid += 1;
+                messages.push({
+                  id,
+                  conversation_id: conversationId,
+                  owner_id: ownerId,
+                  client_message_id: clientMessageId,
+                  role,
+                  content,
+                  source_refs_json: sourceRefs,
+                  created_at: `2026-12-23T00:00:${String(rowid).padStart(2, '0')}.000Z`,
+                  rowid
+                });
+              }
+            }
+            if (statement.startsWith('UPDATE conversations SET updated_at')) {
+              return { success: true };
+            }
+            if (statement.includes('DELETE FROM conversation_messages') && statement.includes('id NOT IN')) {
+              const keep = new Set(
+                messages
+                  .filter((item) => item.conversation_id === bound[2] && item.owner_id === bound[3])
+                  .sort((left, right) => right.rowid - left.rowid)
+                  .slice(0, Number(bound[4]) || 0)
+                  .map((item) => item.id)
+              );
+              for (let index = messages.length - 1; index >= 0; index -= 1) {
+                const item = messages[index];
+                if (item.conversation_id === bound[0] && item.owner_id === bound[1] && !keep.has(item.id)) {
+                  messages.splice(index, 1);
+                }
+              }
+            }
+            if (statement.startsWith('DELETE FROM conversation_messages WHERE conversation_id = ? AND owner_id = ?')
+              && !statement.includes('id NOT IN')) {
+              const [conversationId, ownerId] = bound;
+              for (let index = messages.length - 1; index >= 0; index -= 1) {
+                const item = messages[index];
+                if (item.conversation_id === conversationId && item.owner_id === ownerId) messages.splice(index, 1);
+              }
             }
             return { success: true };
           });

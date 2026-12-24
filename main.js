@@ -138,6 +138,7 @@ let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
 let chatPending = false;
 let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
+let savedConversation = [];
 let sessionTokenUsage = 0;
 const savedVoiceLanguage = storage.get('voiceLanguage', 'en-GB');
 let voiceLanguage = cleanVoiceLanguage(savedVoiceLanguage);
@@ -371,6 +372,132 @@ function safeExternalUrl(value) {
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
   } catch {
     return '';
+  }
+}
+
+function historyFromSaved(messages) {
+  return cleanConversationHistory(
+    (Array.isArray(messages) ? messages : []).map((item) => ({
+      role: item?.role,
+      content: item?.content
+    }))
+  );
+}
+
+function localConversationMessages() {
+  return cleanConversationHistory(storage.get('conversationHistory', [])).map((item) => ({
+    role: item.role,
+    content: item.content
+  }));
+}
+
+function renderConversationLog(messages) {
+  const log = $('conversation-log');
+  if (!log) return;
+  const items = Array.isArray(messages)
+    ? messages.filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string' && item.content.trim())
+    : [];
+  log.replaceChildren();
+  if (!items.length) {
+    log.hidden = true;
+    return;
+  }
+  log.hidden = false;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = `conversation-turn conversation-turn-${item.role === 'user' ? 'user' : 'assistant'}`;
+    const label = document.createElement('span');
+    label.className = 'conversation-role';
+    label.textContent = item.role === 'user' ? 'YOU' : 'J.A.R.V.I.S.';
+    const body = document.createElement('p');
+    body.className = 'conversation-text';
+    body.textContent = item.content;
+    row.append(label, body);
+    log.append(row);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function applySavedConversation(messages) {
+  savedConversation = Array.isArray(messages) ? messages : [];
+  conversationHistory = historyFromSaved(savedConversation);
+  storage.set('conversationHistory', conversationHistory);
+  renderConversationLog(savedConversation);
+  const lastAssistant = [...savedConversation].reverse().find((item) => item.role === 'assistant' && item.content);
+  if (lastAssistant) renderResponse(lastAssistant.content, lastAssistant.sources);
+}
+
+function applyLocalConversationFallback() {
+  const localHistory = localConversationMessages();
+  conversationHistory = cleanConversationHistory(localHistory);
+  savedConversation = localHistory;
+  renderConversationLog(localHistory);
+}
+
+async function readHistoryResponse(response) {
+  let data = {};
+  try { data = await response.json(); } catch { data = {}; }
+  if (response.status === 401) {
+    loginPassword = '';
+    setLoginStatus('Authentication failed. Enter the login password again.');
+    $('login-password')?.focus();
+  }
+  if (!response.ok) {
+    const message = typeof data.error === 'string' ? data.error : `The history service returned error ${response.status}.`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+async function restoreSavedConversation() {
+  if (!loginPassword) {
+    applyLocalConversationFallback();
+    return;
+  }
+  const localHistory = localConversationMessages();
+  try {
+    const current = await readHistoryResponse(await fetch('/api/history', { headers: chatAuthHeaders() }));
+    let messages = Array.isArray(current.messages) ? current.messages : [];
+    if (localHistory.length) {
+      const imported = await readHistoryResponse(await fetch('/api/history', {
+        method: 'POST',
+        headers: chatAuthHeaders(),
+        body: JSON.stringify({ messages: localHistory })
+      }));
+      if (Array.isArray(imported.messages)) messages = imported.messages;
+    }
+    applySavedConversation(messages);
+    setLoginStatus(messages.length
+      ? 'Chat unlocked. Saved conversation history is loaded from the server.'
+      : 'Chat unlocked for this browser tab. The password is not stored.');
+  } catch (error) {
+    applyLocalConversationFallback();
+    setLoginStatus(error?.message || 'Chat unlocked, but saved history could not be loaded.');
+  }
+}
+
+async function clearSavedConversation({ confirmMessage, successMessage, resetReadyState = false } = {}) {
+  if (!window.confirm(confirmMessage || 'Clear the saved conversation history?')) return;
+  conversationHistory = [];
+  savedConversation = [];
+  storage.set('conversationHistory', []);
+  renderConversationLog([]);
+  if (resetReadyState) {
+    lastReply = '';
+    renderResponse('All systems are ready. What would you like me to do?');
+  }
+  if (!loginPassword) {
+    respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false });
+    return;
+  }
+  try {
+    await readHistoryResponse(await fetch('/api/history', {
+      method: 'DELETE',
+      headers: chatAuthHeaders()
+    }));
+    respond(successMessage || 'Saved conversation history cleared.', { speak: false });
+  } catch (error) {
+    respond(error?.message || 'I could not clear the saved conversation history.', { speak: false });
   }
 }
 
@@ -822,6 +949,12 @@ async function talk(message) {
     updateTokenUsage(data.usage);
     conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
     storage.set('conversationHistory', conversationHistory);
+    savedConversation = [
+      ...savedConversation,
+      { role: 'user', content: prompt },
+      { role: 'assistant', content: finalReply, sources: data.sources }
+    ];
+    renderConversationLog(savedConversation);
     if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
@@ -853,7 +986,8 @@ bind('login-form', 'submit', (event) => {
   }
   loginPassword = password;
   if (input) input.value = '';
-  setLoginStatus('Password saved for this browser tab. It will be verified when you send a chat message. The password is not stored.');
+  setLoginStatus('Chat unlocked. Loading saved conversation history…');
+  void restoreSavedConversation();
 });
 
 bind('chat-form', 'submit', (event) => {
@@ -1239,11 +1373,19 @@ bind('preview-voice', 'click', () => {
 syncVoiceControls();
 void loadSpeechVoices();
 
+bind('new-conversation', 'click', () => {
+  void clearSavedConversation({
+    confirmMessage: 'Start a new conversation? This clears the saved chat history.',
+    successMessage: 'A new conversation is ready.',
+    resetReadyState: true
+  });
+});
+
 bind('clear-conversation', 'click', () => {
-  if (!window.confirm('Clear saved conversation context on this device?')) return;
-  conversationHistory = [];
-  if (storage.set('conversationHistory', [])) respond('Conversation context cleared from this device.', { speak: false });
-  else respond('I could not clear the saved conversation context. Please check browser storage.', { speak: false });
+  void clearSavedConversation({
+    confirmMessage: 'Clear the saved conversation history?',
+    successMessage: 'Saved conversation history cleared.'
+  });
 });
 
 bind('voice-toggle', 'click', () => {
@@ -2042,5 +2184,6 @@ bind('clear-data', 'click', () => {
   showToast('Local J.A.R.V.I.S. data cleared. Reloading…'); window.setTimeout(() => window.location.reload(), 700);
 });
 
+applyLocalConversationFallback();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

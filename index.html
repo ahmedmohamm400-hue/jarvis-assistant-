@@ -44,7 +44,7 @@
         <a class="nav-link" href="#data-tools"><span class="nav-symbol">⇩</span>Backup & preferences</a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="privacy-indicator"><span class="privacy-dot"></span><span><b>LOCAL-FIRST MODE</b><small>Saved locally; relevant chat context is sent to the AI service when you chat.</small></span></div>
+        <div class="privacy-indicator"><span class="privacy-dot"></span><span><b>LOCAL-FIRST MODE</b><small>Most tools stay on this device. After login, chat history is saved on the server so it can be read later.</small></span></div>
         <button id="theme-toggle" class="sidebar-action" type="button"><span>◐</span> Switch appearance</button>
       </div>
     </aside>
@@ -80,6 +80,7 @@
               <div class="orb-caption" id="orb-caption">STANDBY</div>
             </div>
             <div class="assistant-copy">
+              <div id="conversation-log" class="conversation-log" hidden aria-label="Saved conversation"></div>
               <div class="response-shell"><p id="response" class="response" aria-live="polite">All systems are ready. What would you like me to do?</p></div>
               <p id="assistant-activity" class="assistant-activity" aria-live="polite">SYSTEM IDLE · STANDING BY</p>
               <p id="chat-usage" class="chat-usage" role="status" aria-live="polite" hidden></p>
@@ -90,12 +91,12 @@
             <input id="login-password" type="password" maxlength="512" autocomplete="current-password" placeholder="Login password">
             <button type="submit" class="button-quiet">UNLOCK CHAT</button>
           </form>
-          <p id="login-status" class="login-status" role="status">Chat uses the existing J.A.R.V.I.S. login password. It stays in this tab only.</p>
+          <p id="login-status" class="login-status" role="status">Chat uses the existing J.A.R.V.I.S. login password. It stays in this tab only. Saved conversation history loads after you unlock chat.</p>
           <form id="chat-form" class="chat-form">
             <label class="sr-only" for="message">Message J.A.R.V.I.S.</label>
             <input id="message" autocomplete="off" maxlength="4000" placeholder="Ask anything, give a command, or plan your next move…">
             <button type="submit" class="send-button">SEND <span>↗</span></button>
-            <button type="button" id="mic-button" class="mic-button" aria-label="Start voice input" title="Voice input">◖</button><button type="button" id="clear-conversation" class="button-quiet" aria-label="Clear saved conversation context">CLEAR CHAT</button>
+            <button type="button" id="mic-button" class="mic-button" aria-label="Start voice input" title="Voice input">◖</button><button type="button" id="new-conversation" class="button-quiet" aria-label="Start a new conversation">NEW CHAT</button><button type="button" id="clear-conversation" class="button-quiet" aria-label="Clear saved conversation history">CLEAR CHAT</button>
           </form>
           <p id="voice-transcript" class="voice-transcript" aria-live="polite" aria-atomic="true">VOICE TRANSCRIPT · NOT ACTIVE</p><div class="hero-footer"><span>ENTER TO SEND</span><span>VOICE INPUT AVAILABLE</span><span>AI RESPONSE · LIVE RESEARCH</span></div>
         </article>

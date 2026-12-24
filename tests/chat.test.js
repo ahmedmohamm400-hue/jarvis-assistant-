@@ -483,3 +483,13 @@ test("POST /api/chat still uses onRequestPost rather than the 405 fallback", asy
   assert.equal(response.status, 401);
   assert.equal((await response.json()).reply, "Authentication failed.");
 });
+
+test("chat replies still succeed when saved history cannot be written", async () => {
+  globalThis.fetch = async () => groqSuccess("Still available, Sir.");
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_DB: createDb({ failHistoryWrites: true }) }
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reply, "Still available, Sir.");
+});

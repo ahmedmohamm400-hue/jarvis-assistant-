@@ -8,7 +8,8 @@ A responsive, local-first personal assistant dashboard for Cloudflare Pages.
 - Assistant chat with Groq first, then Google Gemini's free tier, then Cloudflare Workers AI. Conversation context stays bounded and requests are validated on the server.
 - Live web research through Parallel, with Tavily as the free-tier backup. Results return HTTPS source links.
 - Browser speech input and spoken replies through `window.speechSynthesis`.
-- Password-protected chat using the existing `JARVIS_LOGIN_PASSWORD` login secret.
+- Password-protected chat using the existing `JARVIS_LOGIN_PASSWORD` login secret. After a successful chat turn, the user message and assistant reply are saved in D1 so the conversation can be read later from another device.
+- Authenticated `GET /api/history` restores that saved conversation in the chat UI after login. Existing browser-only history is imported once.
 - 100 searchable, categorised assistant command presets across planning, work, career, research, writing, learning, money, personal organisation, creative work and digital workflows.
 - Local tasks and priorities, finance tracking, saved memories and reminders. The memory vault supports categories, search, editing, pinning, duplicate prevention and relevance-ranked recall while keeping saved memories in this browser.
 - Focus timer with 25/50/90-minute presets and daily session history.
@@ -29,7 +30,7 @@ npm run preview
 
 ## Cloudflare Pages
 
-The Pages project is `jarvis-assistant`. The file-based Function at `functions/api/chat.js` handles `POST /api/chat`. Stay on the Cloudflare Pages free plan. Do not add a payment method.
+The Pages project is `jarvis-assistant`. The file-based Function at `functions/api/chat.js` handles `POST /api/chat`. `functions/api/history.js` handles authenticated `GET`, `POST` and `DELETE` on `/api/history`. Stay on the Cloudflare Pages free plan. Do not add a payment method.
 
 Set these as Cloudflare Pages secrets, not frontend variables:
 
@@ -37,12 +38,12 @@ Set these as Cloudflare Pages secrets, not frontend variables:
 - `GEMINI_API_KEY` — optional free-tier backup. If this secret is missing, chat skips Gemini and continues to Workers AI.
 - `PARALLEL_API_KEY` — first live web research provider.
 - `TAVILY_API_KEY` — optional free-tier search backup (1,000 searches a month). If this secret is missing, Tavily is skipped.
-- `JARVIS_LOGIN_PASSWORD` — required on `/api/chat`. The dashboard sends it as `Authorization: Bearer <password>`, matching the existing lab login.
+- `JARVIS_LOGIN_PASSWORD` — required on `/api/chat` and `/api/history`. The dashboard sends it as `Authorization: Bearer <password>`, matching the existing lab login.
 - `JARVIS_DISPATCH_TOKEN` — required Cloudflare Pages secret for `/api/self-improve`. The Function uses this token as `Authorization: Bearer <token>` when it dispatches the GitHub `self-improve.yml` workflow. Use a fine-grained token scoped to this repository with **Actions: write** only. Do not reuse `JARVIS_GITHUB_TOKEN` or put this value in frontend code.
 
 Bindings:
 
-- `JARVIS_DB` — D1 database used by the fail-closed rate limiter and login lockout. If this binding is missing or D1 errors, chat requests are refused. Apply `migrations/0001_memory_platform.sql` and `migrations/0002_rate_limits.sql` to the `jarvis-memory` database before deploying code that depends on the `rate_limits` table.
+- `JARVIS_DB` — D1 database used by the fail-closed rate limiter, login lockout, and saved conversation history. If this binding is missing or D1 errors, chat and history requests are refused. Apply `migrations/0001_memory_platform.sql` and `migrations/0002_rate_limits.sql` to the `jarvis-memory` database before deploying code that depends on the `rate_limits`, `conversations`, and `conversation_messages` tables.
 - `AI` — Workers AI binding used as the last chat fallback. Documented in `wrangler.toml` as `[ai] binding = "AI"`. Enable it later on the free plan in the Pages project bindings if it is not already present.
 
 Chat uses Groq's `openai/gpt-oss-120b` model first, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. If Groq fails, is rate-limited, or is out of quota, the Function tries Gemini `gemini-3.5-flash-lite`, then Workers AI `@cf/meta/llama-3.1-8b-instruct`. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
@@ -55,6 +56,6 @@ The repository's current Git history is about 1.1 MB. `node_modules/`, `dist/`, 
 
 ## Data, privacy and limitations
 
-Notes, goals, habits, journal entries, tasks, reminders, finance records, focus sessions, memories, conversation context, and UI preferences are stored in this browser's local storage. Relevant memories and recent conversation history are sent to the configured AI provider with each chat request. Data is not encrypted cloud storage and does not synchronise across devices. Use Export backup regularly if the local data matters to you.
+Notes, goals, habits, journal entries, tasks, reminders, finance records, focus sessions, memories and UI preferences are stored in this browser's local storage. After a successful authenticated chat turn, the user message and assistant reply are stored in the `jarvis-memory` D1 database. Unlock chat with the login password to load that saved conversation in the dashboard. Relevant memories and recent conversation history are sent to the configured AI provider with each chat request. Local conversation context remains in backup/restore. Use Export backup regularly if the local workspace data matters to you.
 
 Speech and microphone access depend on browser support and device permissions. Calendar support is `.ics` export, not live calendar sync. Gmail, Google Calendar and weather are not connected to this standalone site.
