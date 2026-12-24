@@ -294,6 +294,105 @@ test('expired self-improvement quota rows are pruned even when auth is off', asy
   assert.equal(quotaRows(db, quotaKey).length, 1);
 });
 
+const GLOBAL_DISPATCH_KEY = 'self-improve-global:daily';
+
+function requestFromIp(ip) {
+  return makeRequest(
+    { request: 'Improve the command interface' },
+    { Authorization: '', 'CF-Connecting-IP': ip }
+  );
+}
+
+test('self-improvement allows 10 global daily dispatches and rejects the 11th from a fresh IP', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  let githubDispatches = 0;
+  globalThis.fetch = async (url) => {
+    if (new URL(String(url)).hostname === 'api.github.com') githubDispatches += 1;
+    return new Response(null, { status: 204 });
+  };
+
+  for (let index = 1; index <= 10; index += 1) {
+    const accepted = await onRequestPost({
+      request: requestFromIp(`203.0.113.${index}`),
+      env
+    });
+    assert.equal(accepted.status, 202);
+  }
+  assert.equal(githubDispatches, 10);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 10);
+
+  const blocked = await onRequestPost({
+    request: requestFromIp('203.0.113.11'),
+    env
+  });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('Retry-After'), '86400');
+  assert.match((await blocked.json()).error, /10 requests per 24 hours/);
+  assert.equal(githubDispatches, 10);
+});
+
+test('invalid and short self-improvement requests do not consume the global daily cap', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+
+  const invalidJson = await onRequestPost({
+    request: new Request('https://jarvis.example/api/self-improve', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://jarvis.example',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.10'
+      },
+      body: '{not-json'
+    }),
+    env
+  });
+  assert.equal(invalidJson.status, 400);
+
+  const tooShort = await onRequestPost({
+    request: makeRequest({ request: 'too short' }, { Authorization: '', 'CF-Connecting-IP': '198.51.100.11' }),
+    env
+  });
+  assert.equal(tooShort.status, 400);
+
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 0);
+
+  const accepted = await onRequestPost({
+    request: requestFromIp('198.51.100.12'),
+    env
+  });
+  assert.equal(accepted.status, 202);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 1);
+});
+
+test('expired global self-improvement quota rows are pruned and do not block new dispatches', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const expiredAt = new Date(Date.now() - 30 * 60 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  for (let index = 1; index <= 10; index += 1) {
+    db.authAttempts.push({
+      rowid: index,
+      ip_hash: GLOBAL_DISPATCH_KEY,
+      succeeded: 1,
+      attempted_at: expiredAt
+    });
+  }
+  globalThis.fetch = async (url) => {
+    if (new URL(String(url)).hostname === 'api.github.com') return new Response(null, { status: 204 });
+    return new Response(null, { status: 204 });
+  };
+
+  const response = await onRequestPost({
+    request: requestFromIp('192.0.2.40'),
+    env
+  });
+  assert.equal(response.status, 202);
+  assert.equal(db.authAttempts.some((row) => row.ip_hash === GLOBAL_DISPATCH_KEY && row.attempted_at === expiredAt), false);
+  assert.equal(quotaRows(db, GLOBAL_DISPATCH_KEY).length, 1);
+});
+
 test('unsupported health methods return 405 JSON instead of falling through', async () => {
   for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
     const response = await dispatchHealth(new Request('https://jarvis.example/api/health', { method }));
