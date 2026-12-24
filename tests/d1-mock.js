@@ -2,8 +2,12 @@ function currentWindowId(date = new Date()) {
   return date.toISOString().slice(0, 16);
 }
 
+function sqliteNow(date = new Date()) {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
 function minutesAgoIso(minutes) {
-  return new Date(Date.now() - minutes * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  return sqliteNow(new Date(Date.now() - minutes * 60_000));
 }
 
 export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
@@ -13,7 +17,9 @@ export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
   const conversations = new Map();
   const messages = [];
   let rowid = 0;
+  let authRowid = 0;
   let chain = Promise.resolve();
+  let batchCalls = 0;
 
   const enqueue = (work) => {
     const run = chain.then(work, work);
@@ -24,12 +30,109 @@ export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
   const isHistoryStatement = (statement) =>
     statement.includes('conversations') || statement.includes('conversation_messages');
 
-  return {
+  const executeRun = (statement, bound) => {
+    if (fail) throw new Error('d1 unavailable');
+    if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
+    if (statement.includes('INSERT INTO auth_attempts')) {
+      authRowid += 1;
+      authAttempts.push({
+        rowid: authRowid,
+        ip_hash: bound[0],
+        succeeded: Number(bound[1]),
+        attempted_at: sqliteNow()
+      });
+    }
+    if (statement.includes('DELETE FROM auth_attempts')) {
+      const cutoff = minutesAgoIso(24 * 60);
+      if (statement.includes('ip_hash')) {
+        const ipHash = bound[0];
+        for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
+          const row = authAttempts[index];
+          if (row.ip_hash === ipHash && row.attempted_at < cutoff) authAttempts.splice(index, 1);
+        }
+      } else {
+        const limit = Math.max(0, Number(bound[0]) || 0);
+        const expired = authAttempts
+          .filter((row) => row.attempted_at < cutoff)
+          .sort((left, right) => left.rowid - right.rowid)
+          .slice(0, limit);
+        const expiredIds = new Set(expired.map((row) => row.rowid));
+        for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
+          if (expiredIds.has(authAttempts[index].rowid)) authAttempts.splice(index, 1);
+        }
+      }
+    }
+    if (statement.includes('DELETE FROM rate_limits')) {
+      const cutoff = minutesAgoIso(60);
+      const limit = Math.max(0, Number(bound[0]) || 0);
+      const expiredKeys = [...rateLimits.entries()]
+        .filter(([, row]) => String(row.updated_at || '') < cutoff)
+        .slice(0, limit)
+        .map(([key]) => key);
+      for (const key of expiredKeys) rateLimits.delete(key);
+    }
+    if (statement.includes('INSERT INTO tool_audit_events')) {
+      auditEvents.push({ id: bound[0], summary: bound[1] });
+    }
+    if (statement.includes('INSERT OR IGNORE INTO conversations')) {
+      const [id, ownerId, title] = bound;
+      if (!conversations.has(id)) conversations.set(id, { id, owner_id: ownerId, title });
+    }
+    if (statement.includes('INSERT OR IGNORE INTO conversation_messages')) {
+      const [id, conversationId, ownerId, clientMessageId, role, content, sourceRefs] = bound;
+      const duplicate = clientMessageId
+        && messages.some((item) => item.owner_id === ownerId && item.client_message_id === clientMessageId);
+      if (!duplicate) {
+        rowid += 1;
+        messages.push({
+          id,
+          conversation_id: conversationId,
+          owner_id: ownerId,
+          client_message_id: clientMessageId,
+          role,
+          content,
+          source_refs_json: sourceRefs,
+          created_at: `2026-12-23T00:00:${String(rowid).padStart(2, '0')}.000Z`,
+          rowid
+        });
+      }
+    }
+    if (statement.startsWith('UPDATE conversations SET updated_at')) {
+      return { success: true };
+    }
+    if (statement.includes('DELETE FROM conversation_messages') && statement.includes('id NOT IN')) {
+      const keep = new Set(
+        messages
+          .filter((item) => item.conversation_id === bound[2] && item.owner_id === bound[3])
+          .sort((left, right) => right.rowid - left.rowid)
+          .slice(0, Number(bound[4]) || 0)
+          .map((item) => item.id)
+      );
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const item = messages[index];
+        if (item.conversation_id === bound[0] && item.owner_id === bound[1] && !keep.has(item.id)) {
+          messages.splice(index, 1);
+        }
+      }
+    }
+    if (statement.startsWith('DELETE FROM conversation_messages WHERE conversation_id = ? AND owner_id = ?')
+      && !statement.includes('id NOT IN')) {
+      const [conversationId, ownerId] = bound;
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const item = messages[index];
+        if (item.conversation_id === conversationId && item.owner_id === ownerId) messages.splice(index, 1);
+      }
+    }
+    return { success: true };
+  };
+
+  const db = {
     authAttempts,
     rateLimits,
     auditEvents,
     conversations,
     messages,
+    get batchCalls() { return batchCalls; },
     prepare(sql) {
       const statement = String(sql);
       let bound = [];
@@ -47,7 +150,11 @@ export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
               const windowId = currentWindowId();
               const existing = rateLimits.get(key);
               const requestCount = existing && existing.window_id === windowId ? existing.request_count + 1 : 1;
-              rateLimits.set(key, { window_id: windowId, request_count: requestCount });
+              rateLimits.set(key, {
+                window_id: windowId,
+                request_count: requestCount,
+                updated_at: sqliteNow()
+              });
               return { request_count: requestCount };
             }
             if (statement.includes('FROM auth_attempts') && statement.includes('succeeded = 0')) {
@@ -99,83 +206,22 @@ export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
           });
         },
         run() {
-          return enqueue(async () => {
-            if (fail) throw new Error('d1 unavailable');
-            if (failHistoryWrites && isHistoryStatement(statement)) throw new Error('d1 history unavailable');
-            if (statement.includes('INSERT INTO auth_attempts')) {
-              authAttempts.push({
-                ip_hash: bound[0],
-                succeeded: Number(bound[1]),
-                attempted_at: new Date().toISOString().slice(0, 19).replace('T', ' ')
-              });
-            }
-            if (statement.includes('DELETE FROM auth_attempts')) {
-              const ipHash = bound[0];
-              const cutoff = minutesAgoIso(24 * 60);
-              for (let index = authAttempts.length - 1; index >= 0; index -= 1) {
-                const row = authAttempts[index];
-                if ((!ipHash || row.ip_hash === ipHash) && row.attempted_at < cutoff) authAttempts.splice(index, 1);
-              }
-            }
-            if (statement.includes('INSERT INTO tool_audit_events')) {
-              auditEvents.push({ id: bound[0], summary: bound[1] });
-            }
-            if (statement.includes('INSERT OR IGNORE INTO conversations')) {
-              const [id, ownerId, title] = bound;
-              if (!conversations.has(id)) conversations.set(id, { id, owner_id: ownerId, title });
-            }
-            if (statement.includes('INSERT OR IGNORE INTO conversation_messages')) {
-              const [id, conversationId, ownerId, clientMessageId, role, content, sourceRefs] = bound;
-              const duplicate = clientMessageId
-                && messages.some((item) => item.owner_id === ownerId && item.client_message_id === clientMessageId);
-              if (!duplicate) {
-                rowid += 1;
-                messages.push({
-                  id,
-                  conversation_id: conversationId,
-                  owner_id: ownerId,
-                  client_message_id: clientMessageId,
-                  role,
-                  content,
-                  source_refs_json: sourceRefs,
-                  created_at: `2026-12-23T00:00:${String(rowid).padStart(2, '0')}.000Z`,
-                  rowid
-                });
-              }
-            }
-            if (statement.startsWith('UPDATE conversations SET updated_at')) {
-              return { success: true };
-            }
-            if (statement.includes('DELETE FROM conversation_messages') && statement.includes('id NOT IN')) {
-              const keep = new Set(
-                messages
-                  .filter((item) => item.conversation_id === bound[2] && item.owner_id === bound[3])
-                  .sort((left, right) => right.rowid - left.rowid)
-                  .slice(0, Number(bound[4]) || 0)
-                  .map((item) => item.id)
-              );
-              for (let index = messages.length - 1; index >= 0; index -= 1) {
-                const item = messages[index];
-                if (item.conversation_id === bound[0] && item.owner_id === bound[1] && !keep.has(item.id)) {
-                  messages.splice(index, 1);
-                }
-              }
-            }
-            if (statement.startsWith('DELETE FROM conversation_messages WHERE conversation_id = ? AND owner_id = ?')
-              && !statement.includes('id NOT IN')) {
-              const [conversationId, ownerId] = bound;
-              for (let index = messages.length - 1; index >= 0; index -= 1) {
-                const item = messages[index];
-                if (item.conversation_id === conversationId && item.owner_id === ownerId) messages.splice(index, 1);
-              }
-            }
-            return { success: true };
-          });
+          return enqueue(async () => executeRun(statement, bound));
         }
       };
       return api;
+    },
+    batch(statements) {
+      batchCalls += 1;
+      return (async () => {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        return results;
+      })();
     }
   };
+
+  return db;
 }
 
 export function createMemoryStorage(initial = {}) {

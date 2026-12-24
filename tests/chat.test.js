@@ -59,6 +59,20 @@ test("rejects cross-origin browser requests", async () => {
   assert.equal(response.status, 403);
 });
 
+test("rejects chat requests that omit the Origin header", async () => {
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Hello" })
+  });
+  const response = await onRequestPost({ request, env });
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).reply, /J\.A\.R\.V\.I\.S\. website/);
+});
+
 test("rejects chat requests without the existing login password", async () => {
   globalThis.fetch = async () => assert.fail("must not call any external service");
   const missing = await onRequestPost({

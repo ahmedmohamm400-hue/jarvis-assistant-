@@ -1,4 +1,4 @@
-import { hashClientIp, isAuthLockedOut, isLoginPasswordValid, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
+import { isAuthLockedOut, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
 import { saveChatTurn } from "../../lib/conversation-store.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 
@@ -419,14 +419,15 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
 export async function onRequestPost({ request, env = {} }) {
   try {
     const origin = request.headers.get("Origin");
-    if (origin) {
-      try {
-        if (new URL(origin).origin !== new URL(request.url).origin) {
-          return json({ reply: "This endpoint only accepts requests from the J.A.R.V.I.S. website." }, 403);
-        }
-      } catch {
-        return json({ reply: "Invalid request origin." }, 403);
+    if (!origin) {
+      return json({ reply: "This endpoint only accepts requests from the J.A.R.V.I.S. website." }, 403);
+    }
+    try {
+      if (new URL(origin).origin !== new URL(request.url).origin) {
+        return json({ reply: "This endpoint only accepts requests from the J.A.R.V.I.S. website." }, 403);
       }
+    } catch {
+      return json({ reply: "Invalid request origin." }, 403);
     }
 
     const rateStatus = await getRateLimitStatus({ request, env }, "chat");
@@ -439,7 +440,7 @@ export async function onRequestPost({ request, env = {} }) {
 
     let ipHash;
     try {
-      ipHash = `chat:${await hashClientIp(request)}`;
+      ipHash = await loginLockoutKey(request);
       await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
       if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
         return json({ reply: "Too many failed attempts. Try again in 15 minutes." }, 429);

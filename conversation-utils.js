@@ -10,3 +10,26 @@ export function cleanConversationHistory(value) {
 export function appendConversationTurn(history, prompt, reply) {
   return cleanConversationHistory([...cleanConversationHistory(history), { role: 'user', content: String(prompt ?? '') }, { role: 'assistant', content: String(reply ?? '') }]);
 }
+
+export const HISTORY_IMPORTED_STORAGE_KEY = 'historyImported';
+
+export function shouldImportLocalHistory({ messages, localHistory, historyImported } = {}) {
+  if (historyImported === true) return false;
+  const serverCount = Array.isArray(messages) ? messages.length : 0;
+  const localCount = Array.isArray(localHistory) ? localHistory.length : 0;
+  return serverCount === 0 && localCount > 0;
+}
+
+export async function clearConversationAfterServerConfirm({
+  loginPassword,
+  deleteServerHistory,
+  wipeLocal
+} = {}) {
+  if (loginPassword) {
+    if (typeof deleteServerHistory !== 'function') {
+      throw new Error('Server history delete is required while chat is unlocked.');
+    }
+    await deleteServerHistory();
+  }
+  if (typeof wipeLocal === 'function') wipeLocal();
+}

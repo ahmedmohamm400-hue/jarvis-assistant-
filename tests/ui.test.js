@@ -49,9 +49,24 @@ test("saved conversation history is restored after login and shown in the chat U
   assert.match(js, /void restoreSavedConversation\(\)/);
   assert.match(js, /method: 'POST'/);
   assert.match(js, /method: 'DELETE'/);
+  assert.match(js, /shouldImportLocalHistory\(\{ messages, localHistory, historyImported \}\)/);
+  assert.match(js, /HISTORY_IMPORTED_STORAGE_KEY/);
+  assert.match(js, /storage\.set\(HISTORY_IMPORTED_STORAGE_KEY, true\)/);
   assert.match(js, /body\.textContent = item\.content/);
   assert.match(js, /applyLocalConversationFallback\(\)/);
   assert.doesNotMatch(js, /conversation-log[\s\S]{0,400}innerHTML/);
+});
+
+test("clearing saved history waits for the server delete and keeps local state on failure", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const clearer = js.slice(js.indexOf("async function clearSavedConversation("), js.indexOf("function renderResponse("));
+  assert.match(clearer, /clearConversationAfterServerConfirm\(/);
+  assert.match(clearer, /method: 'DELETE'/);
+  assert.match(clearer, /showToast\(error\?\.message \|\| 'I could not clear the saved conversation history\.', 'error'\)/);
+  assert.match(clearer, /wipeLocal: \(\) => \{/);
+  const deleteIndex = clearer.indexOf("method: 'DELETE'");
+  const wipeIndex = clearer.indexOf("wipeLocal:");
+  assert.ok(deleteIndex > -1 && wipeIndex > deleteIndex);
 });
 
 

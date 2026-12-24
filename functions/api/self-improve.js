@@ -1,9 +1,10 @@
 import {
-  hashClientIp,
   isAuthLockedOut,
   isLoginPasswordValid,
+  loginLockoutKey,
   pruneExpiredAuthAttempts,
-  recordAuthAttempt
+  recordAuthAttempt,
+  selfImproveQuotaKey
 } from '../../lib/auth.js';
 import { getRateLimitStatus } from '../../lib/rate-limit.js';
 
@@ -82,7 +83,8 @@ export async function onRequestPost({ request, env = {} }) {
     }
     if (rateStatus === 'limited') return json({ error: 'Too many requests. Please wait a minute.' }, 429);
 
-    const ipHash = `self-improve:${await hashClientIp(request)}`;
+    const ipHash = await loginLockoutKey(request);
+    const quotaKey = await selfImproveQuotaKey(request);
     try {
       await pruneExpiredAuthAttempts(env.JARVIS_DB, ipHash);
       if (await isAuthLockedOut(env.JARVIS_DB, ipHash)) {
@@ -101,7 +103,8 @@ export async function onRequestPost({ request, env = {} }) {
     if (!passwordValid) return json({ error: 'Authentication failed.' }, 401);
 
     try {
-      if (await countRecentSuccessfulAuth(env.JARVIS_DB, ipHash) > DISPATCH_CAP) {
+      await recordAuthAttempt(env.JARVIS_DB, quotaKey, true);
+      if (await countRecentSuccessfulAuth(env.JARVIS_DB, quotaKey) > DISPATCH_CAP) {
         return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
       }
     } catch {

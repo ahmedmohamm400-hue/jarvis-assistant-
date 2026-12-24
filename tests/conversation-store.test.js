@@ -66,3 +66,22 @@ test("conversation store imports local history only when empty", async () => {
   assert.equal(second.imported, false);
   assert.equal(second.messages.length, 2);
 });
+
+test("conversation store writes chat turns and imports through db.batch", async () => {
+  const db = createD1Mock();
+  await saveChatTurn(db, {
+    userMessage: "Status report.",
+    assistantReply: "All systems are ready, Sir."
+  });
+  assert.equal(db.batchCalls, 1);
+  assert.equal((await listConversationMessages(db)).length, 2);
+
+  const importDb = createD1Mock();
+  const imported = await importLocalHistory(importDb, [
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "Good evening." }
+  ]);
+  assert.equal(imported.imported, true);
+  assert.equal(importDb.batchCalls, 1);
+  assert.equal(imported.messages.length, 2);
+});

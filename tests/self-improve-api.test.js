@@ -49,6 +49,45 @@ test('self-improvement endpoint rejects cross-origin requests', async () => {
   assert.equal(response.status, 403);
 });
 
+test('self-improvement dispatch quota ignores successful chat logins', async () => {
+  const db = createD1Mock();
+  const env = {
+    ...configuredEnv(db),
+    GROQ_API_KEY: 'test-groq-key'
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('api.groq.com')) {
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'Good evening, Sir.' } }],
+        usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(null, { status: 204 });
+  };
+  const { onRequestPost: chat } = await import('../functions/api/chat.js');
+  for (let index = 0; index < 3; index += 1) {
+    const chatResponse = await chat({
+      request: new Request('https://jarvis.example/api/chat', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://jarvis.example',
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-login-password',
+          'CF-Connecting-IP': '203.0.113.77'
+        },
+        body: JSON.stringify({ message: 'Hello' })
+      }),
+      env
+    });
+    assert.equal(chatResponse.status, 200);
+  }
+  const first = await onRequestPost({
+    request: makeRequest({ request: 'Improve the command interface' }),
+    env
+  });
+  assert.equal(first.status, 202);
+});
+
 test('self-improvement lockout is independent of the successful dispatch cap', async () => {
   const db = createD1Mock();
   const env = configuredEnv(db);
