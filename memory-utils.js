@@ -1,5 +1,7 @@
 const MAX_MEMORY_CHARS = 300;
+export const MAX_MEMORIES = 200;
 const MEMORY_CATEGORIES = ['personal', 'preferences', 'work', 'goals', 'general'];
+export const MEMORIES_IMPORTED_STORAGE_KEY = 'memoriesImported';
 
 export function parseRememberCommand(value) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -42,4 +44,30 @@ export function selectRelevantMemories(memories, message, limit = 10) {
     .map((memory) => memory.text);
 }
 
-export { MEMORY_CATEGORIES };
+export function canonicalMemoryText(value) {
+  return typeof value === 'string' ? value.toLocaleLowerCase().replace(/\s+/g, ' ').trim() : '';
+}
+
+export function shouldImportLocalMemories({ memories, localMemories, memoriesImported } = {}) {
+  if (memoriesImported === true) return false;
+  const serverCount = Array.isArray(memories) ? memories.length : 0;
+  const localCount = Array.isArray(localMemories) ? localMemories.length : 0;
+  return serverCount === 0 && localCount > 0;
+}
+
+export async function clearMemoriesAfterServerConfirm({
+  loginPassword,
+  chatUnlocked,
+  deleteServerMemories,
+  wipeLocal
+} = {}) {
+  if (loginPassword || chatUnlocked === true) {
+    if (typeof deleteServerMemories !== 'function') {
+      throw new Error('Server memory delete is required while the vault is unlocked.');
+    }
+    await deleteServerMemories();
+  }
+  if (typeof wipeLocal === 'function') wipeLocal();
+}
+
+export { MEMORY_CATEGORIES, MAX_MEMORY_CHARS };
