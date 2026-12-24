@@ -377,6 +377,110 @@ export function speechChunkWatchdogMs(text, rate = JARVIS_SPEECH_RATE) {
   return Math.min(ceiling, Math.max(3_200, estimated));
 }
 
+const SENTENCE_ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc',
+  'approx', 'dept', 'est', 'fig', 'gen', 'gov', 'inc', 'ltd', 'no', 'vol',
+  'e.g', 'i.e', 'u.s', 'u.k', 'u.s.a', 'j.a.r.v.i.s', 'a.m', 'p.m'
+]);
+
+function wordBeforeIndex(text, index) {
+  let start = index - 1;
+  while (start >= 0 && /[A-Za-z.]/.test(text[start])) start -= 1;
+  return text.slice(start + 1, index);
+}
+
+function isProtectedSentencePeriod(text, index) {
+  if (text[index] !== '.') return false;
+  const previous = text[index - 1] || '';
+  const next = text[index + 1] || '';
+  if (/\d/.test(previous) && /\d/.test(next)) return true;
+  const word = wordBeforeIndex(text, index).toLowerCase();
+  if (!word) return false;
+  if (SENTENCE_ABBREVIATIONS.has(word)) return true;
+  if (/^[a-z]$/.test(word)) return true;
+  return /^(?:[a-z]\.)+[a-z]$/.test(word);
+}
+
+/**
+ * Pull completed sentences from a streaming token buffer.
+ * Splits on `.`, `!`, `?`, and newlines while leaving abbreviations,
+ * dotted acronyms, and decimals intact. Pass `{ flush: true }` to emit the tail.
+ */
+export function extractCompletedSentences(buffer, options = {}) {
+  const text = String(buffer ?? '');
+  const flush = options === true || options?.flush === true;
+  const sentences = [];
+  let start = 0;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '\n') {
+      const sentence = text.slice(start, index).trim();
+      if (sentence) sentences.push(sentence);
+      start = index + 1;
+      continue;
+    }
+    if (character !== '.' && character !== '!' && character !== '?') continue;
+    if (character === '.' && isProtectedSentencePeriod(text, index)) continue;
+
+    const next = text[index + 1];
+    if (next === undefined) {
+      if (!flush) continue;
+      const sentence = text.slice(start).trim();
+      if (sentence) sentences.push(sentence);
+      start = text.length;
+      continue;
+    }
+    if (!/\s/.test(next)) continue;
+    const sentence = text.slice(start, index + 1).trim();
+    if (sentence) sentences.push(sentence);
+    start = index + 1;
+  }
+
+  let remainder = text.slice(start).replace(/^\s+/, '');
+  if (flush) {
+    const tail = remainder.trim();
+    if (tail) sentences.push(tail);
+    remainder = '';
+  }
+  return { sentences, remainder };
+}
+
+/** In-memory sentence queue used to speak streamed replies without overlap. */
+export function createSpeechSentenceQueue() {
+  let items = [];
+  let cancelled = false;
+  return {
+    enqueue(sentence) {
+      if (cancelled) return false;
+      const text = String(sentence ?? '').trim();
+      if (!text) return false;
+      items.push(text);
+      return true;
+    },
+    dequeue() {
+      return items.shift() || '';
+    },
+    get size() {
+      return items.length;
+    },
+    get cancelled() {
+      return cancelled;
+    },
+    snapshot() {
+      return [...items];
+    },
+    cancel() {
+      items = [];
+      cancelled = true;
+    },
+    reset() {
+      items = [];
+      cancelled = false;
+    }
+  };
+}
+
 export function isStopSpeechCommand(transcript) {
   const normalized = String(transcript ?? '')
     .toLocaleLowerCase()

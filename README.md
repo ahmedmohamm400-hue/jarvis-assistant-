@@ -5,7 +5,7 @@ A responsive, local-first personal assistant dashboard for Cloudflare Pages.
 ## What is included
 
 - A responsive command-centre layout with an animated J.A.R.V.I.S. orb, accessible controls, reduced-motion support and dark/light appearance.
-- Assistant chat with Groq first, then Google Gemini's free tier, then Cloudflare Workers AI. Conversation context stays bounded and requests are validated on the server.
+- Assistant chat with Groq first, then Google Gemini's free tier, then Cloudflare Workers AI. Conversation context stays bounded and requests are validated on the server. The dashboard requests Server-Sent Events so tokens can render as they arrive; existing JSON callers still receive a standard non-streaming reply.
 - Live web research through Parallel, with Tavily as the free-tier backup. Results return HTTPS source links.
 - Browser speech input and spoken replies through `window.speechSynthesis`.
 - Chat is open by default on production and preview. After a successful chat turn, the user message and assistant reply are saved in D1 so the conversation can be read later from another device.
@@ -48,9 +48,9 @@ Bindings:
 - `JARVIS_DB` — D1 database used by the fail-closed rate limiter, login lockout, and saved conversation history. If this binding is missing or D1 errors, chat and history requests are refused. Production deploys apply `migrations/0001_memory_platform.sql`, `migrations/0002_rate_limits.sql`, `migrations/0003_conversation_messages_index.sql`, and `migrations/0004_rate_limits_index.sql` to the `jarvis-memory` database automatically. The `0003` and `0004` indexes are idempotent and stay on the D1 free tier.
 - `AI` — Workers AI binding used as the last chat fallback. Documented in `wrangler.toml` as `[ai] binding = "AI"`. Enable it later on the free plan in the Pages project bindings if it is not already present.
 
-Chat uses Groq's `openai/gpt-oss-120b` model first, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. If Groq fails, is rate-limited, or is out of quota, the Function tries Gemini `gemini-3.5-flash-lite`, then Workers AI `@cf/meta/llama-3.1-8b-instruct`. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
+Chat uses Groq's `openai/gpt-oss-120b` model first, switches to high reasoning effort for complex/research questions, and caps generated completions at 2,048 tokens. If Groq fails, is rate-limited, or is out of quota, the Function tries Gemini `gemini-3.5-flash-lite`, then Workers AI `@cf/meta/llama-3.1-8b-instruct`. Clients may request `stream: true` or `Accept: text/event-stream` to receive `delta` events and a final `done` payload; omitting both keeps the original JSON response. Conversation history is capped at 6,000 characters on the server. The dashboard displays provider-reported input/output token use for the current page session; it cannot read your account's remaining quota.
 
-Spoken replies use the browser's built-in speech synthesis and follow the selected voice language. When English (UK) is selected, playback prefers a calm British male voice when one is available. They do not call a paid text-to-speech API.
+Spoken replies use the browser's built-in speech synthesis and follow the selected voice language. When English (UK) is selected, playback prefers a calm British male voice when one is available. They do not call a paid text-to-speech API. During a streamed reply, speech starts as soon as the first complete sentence arrives, later sentences queue without overlapping, and tapping the mic or speaking again barges in without ending an active voice session.
 
 Pushes to `main` deploy production automatically through `.github/workflows/deploy-cloudflare.yml`. That workflow runs `npm run verify`, applies D1 migrations with `npx wrangler d1 migrations apply jarvis-memory --remote`, then deploys Cloudflare Pages. Stay on the Cloudflare Pages free plan.
 
