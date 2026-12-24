@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getRateLimitStatus, isRateLimited, pruneExpiredRateLimits } from "../lib/rate-limit.js";
+import {
+  getRateLimitStatus,
+  isRateLimited,
+  pruneExpiredRateLimits,
+  RATE_LIMIT_PRUNE_SAMPLE_RATE,
+  shouldSampleRateLimitPrune
+} from "../lib/rate-limit.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const request = new Request("https://jarvis.example/api/chat", {
@@ -44,9 +50,28 @@ test("rate limiter prunes expired rows without dropping the current window", asy
     updated_at: "2020-01-01 00:00:00"
   });
   const env = { JARVIS_DB: db };
-  assert.equal(await getRateLimitStatus({ request, env }, "chat"), "ok");
+  assert.equal(await getRateLimitStatus({ request, env, random: () => 0 }, "chat"), "ok");
   assert.equal(db.rateLimits.has("chat:stale"), false);
   assert.equal(db.rateLimits.size, 1);
   await pruneExpiredRateLimits(db);
   assert.equal(db.rateLimits.size, 1);
+});
+
+test("rate limiter samples global expiry pruning instead of running it on every request", async () => {
+  assert.equal(RATE_LIMIT_PRUNE_SAMPLE_RATE, 0.1);
+  assert.equal(shouldSampleRateLimitPrune(() => 0.09), true);
+  assert.equal(shouldSampleRateLimitPrune(() => 0.1), false);
+  assert.equal(shouldSampleRateLimitPrune(() => 0.99), false);
+
+  const db = createD1Mock();
+  db.rateLimits.set("chat:stale", {
+    window_id: "2020-01-01T00:00",
+    request_count: 4,
+    updated_at: "2020-01-01 00:00:00"
+  });
+  const env = { JARVIS_DB: db };
+  assert.equal(await getRateLimitStatus({ request, env, random: () => 0.99 }, "chat"), "ok");
+  assert.equal(db.rateLimits.has("chat:stale"), true);
+  assert.equal(await getRateLimitStatus({ request, env, random: () => 0 }, "chat"), "ok");
+  assert.equal(db.rateLimits.has("chat:stale"), false);
 });

@@ -2,6 +2,7 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { onRequest as onSelfImproveRequest, onRequestPost } from '../functions/api/self-improve.js';
 import { onRequest as onHealthRequest, onRequestGet } from '../functions/api/health.js';
+import { selfImproveQuotaKey } from '../lib/auth.js';
 import { createD1Mock } from './d1-mock.js';
 
 const originalFetch = globalThis.fetch;
@@ -206,6 +207,91 @@ test('self-improvement still requires a password when auth is required', async (
     env: { ...configuredEnv(), JARVIS_REQUIRE_AUTH: 'true' }
   });
   assert.equal(response.status, 401);
+});
+
+function quotaRows(db, quotaKey) {
+  return db.authAttempts.filter((row) => row.ip_hash === quotaKey);
+}
+
+test('invalid, short, and oversized self-improvement bodies do not consume the dispatch quota', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const sample = makeRequest({ request: 'Improve the command interface' });
+  const quotaKey = await selfImproveQuotaKey(sample);
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+
+  const invalidJson = await onRequestPost({
+    request: new Request('https://jarvis.example/api/self-improve', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://jarvis.example',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.77'
+      },
+      body: '{not-json'
+    }),
+    env
+  });
+  assert.equal(invalidJson.status, 400);
+  assert.match((await invalidJson.json()).error, /Invalid JSON/);
+
+  const tooShort = await onRequestPost({
+    request: makeRequest({ request: 'too short' }),
+    env
+  });
+  assert.equal(tooShort.status, 400);
+  assert.match((await tooShort.json()).error, /10 to 2000 characters/);
+
+  const tooLong = await onRequestPost({
+    request: makeRequest({ request: `Improve ${'x'.repeat(2_000)}` }),
+    env
+  });
+  assert.equal(tooLong.status, 400);
+
+  const oversized = await onRequestPost({
+    request: new Request('https://jarvis.example/api/self-improve', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://jarvis.example',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.77'
+      },
+      body: JSON.stringify({ request: `Improve the command interface ${'y'.repeat(9_000)}` })
+    }),
+    env
+  });
+  assert.equal(oversized.status, 413);
+
+  assert.equal(quotaRows(db, quotaKey).length, 0);
+
+  for (let index = 0; index < 3; index += 1) {
+    const accepted = await onRequestPost({
+      request: makeRequest({ request: 'Improve the command interface' }),
+      env
+    });
+    assert.equal(accepted.status, 202);
+  }
+  assert.equal(quotaRows(db, quotaKey).length, 3);
+});
+
+test('expired self-improvement quota rows are pruned even when auth is off', async () => {
+  const db = createD1Mock();
+  const env = configuredEnv(db);
+  const request = makeRequest({ request: 'Improve the command interface' });
+  const quotaKey = await selfImproveQuotaKey(request);
+  const expiredAt = new Date(Date.now() - 30 * 60 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  db.authAttempts.push({
+    rowid: 1,
+    ip_hash: quotaKey,
+    succeeded: 1,
+    attempted_at: expiredAt
+  });
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+
+  const response = await onRequestPost({ request, env });
+  assert.equal(response.status, 202);
+  assert.equal(db.authAttempts.some((row) => row.ip_hash === quotaKey && row.attempted_at === expiredAt), false);
+  assert.equal(quotaRows(db, quotaKey).length, 1);
 });
 
 test('unsupported health methods return 405 JSON instead of falling through', async () => {

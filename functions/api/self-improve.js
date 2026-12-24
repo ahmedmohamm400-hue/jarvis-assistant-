@@ -84,6 +84,17 @@ export async function onRequestPost({ request, env = {} }) {
     }
     if (rateStatus === 'limited') return json({ error: 'Too many requests. Please wait a minute.' }, 429);
 
+    const declaredLength = Number(request.headers.get('Content-Length'));
+    if (Number.isFinite(declaredLength) && declaredLength > 8_192) return json({ error: 'Request is too large.' }, 413);
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > 8_192) return json({ error: 'Request is too large.' }, 413);
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return json({ error: 'Invalid JSON request.' }, 400); }
+    const improvementRequest = typeof body?.request === 'string' ? body.request.trim() : '';
+    if (improvementRequest.length < 10 || improvementRequest.length > MAX_REQUEST_CHARS) {
+      return json({ error: `Describe the improvement in 10 to ${MAX_REQUEST_CHARS} characters.` }, 400);
+    }
+
     const ipHash = await loginLockoutKey(request);
     const quotaKey = await selfImproveQuotaKey(request);
     if (isAuthRequired(env)) {
@@ -106,23 +117,13 @@ export async function onRequestPost({ request, env = {} }) {
     }
 
     try {
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, quotaKey);
       await recordAuthAttempt(env.JARVIS_DB, quotaKey, true);
       if (await countRecentSuccessfulAuth(env.JARVIS_DB, quotaKey) > DISPATCH_CAP) {
         return json({ error: 'Self-improvement is limited to three requests per 10 minutes.' }, 429);
       }
     } catch {
       return json({ error: 'Request protection is temporarily unavailable. Please try again later.' }, 503);
-    }
-
-    const declaredLength = Number(request.headers.get('Content-Length'));
-    if (Number.isFinite(declaredLength) && declaredLength > 8_192) return json({ error: 'Request is too large.' }, 413);
-    const rawBody = await request.text();
-    if (new TextEncoder().encode(rawBody).byteLength > 8_192) return json({ error: 'Request is too large.' }, 413);
-    let body;
-    try { body = JSON.parse(rawBody); } catch { return json({ error: 'Invalid JSON request.' }, 400); }
-    const improvementRequest = typeof body?.request === 'string' ? body.request.trim() : '';
-    if (improvementRequest.length < 10 || improvementRequest.length > MAX_REQUEST_CHARS) {
-      return json({ error: `Describe the improvement in 10 to ${MAX_REQUEST_CHARS} characters.` }, 400);
     }
 
     let dispatch;
