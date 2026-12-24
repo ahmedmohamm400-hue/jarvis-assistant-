@@ -36,7 +36,8 @@ test("dashboard security headers include CSP and browser isolation controls", ()
 test("dashboard CSP allows the scripts, styles, fonts and same-origin APIs the UI uses", () => {
   assert.match(html, /<script type="module" src="main.js"><\/script>/);
   assert.match(html, /<script type="module" src="orb.js"><\/script>/);
-  assert.match(css, /fonts\.googleapis\.com/);
+  assert.match(html, /fonts\.googleapis\.com/);
+  assert.doesNotMatch(css, /@import/);
   assert.match(headers, /script-src 'self'/);
   assert.match(headers, /style-src 'self' https:\/\/fonts\.googleapis\.com/);
   assert.match(headers, /font-src 'self' https:\/\/fonts\.gstatic\.com/);

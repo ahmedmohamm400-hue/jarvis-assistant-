@@ -1934,6 +1934,10 @@ if ('IntersectionObserver' in window) {
   const targets = navLinks.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
   const observer = new IntersectionObserver((entries) => {
     if (window.innerWidth <= 760) return;
+    if (window.scrollY < 80) {
+      navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === '#command-centre'));
+      return;
+    }
     const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
     if (!visible) return;
     navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${visible.target.id}`));
