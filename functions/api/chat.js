@@ -62,23 +62,26 @@ function timeoutError(message, statusCode = 504) {
   return error;
 }
 
-function buildSearchQueries(message) {
+export function buildSearchQueries(message) {
   const stop = new Set([
     "what", "when", "where", "which", "who", "whom", "with", "from", "that", "this",
     "have", "does", "about", "please", "search", "research", "look", "find", "tell",
     "give", "latest", "current", "information", "sources", "today", "into", "there",
-    "their", "they", "them", "your", "you", "the", "and", "for", "are", "was", "were"
+    "their", "they", "them", "your", "you", "the", "and", "for", "are", "was", "were",
+    "to", "of", "in", "on", "at", "by", "is", "it", "as", "or", "an", "be", "do",
+    "if", "no", "so", "up", "we", "he", "me", "my"
   ]);
-  const words = [...new Set(message.toLowerCase()
+  const words = [...new Set(String(message || "").toLowerCase()
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/[^\p{L}\p{N}\s-]/gu, " ")
     .split(/\s+/)
-    .filter((word) => word.length > 2 && !stop.has(word)))].slice(0, 10);
+    .filter((word) => word.length >= 2 && !stop.has(word)))].slice(0, 10);
   const primary = words.slice(0, 7).join(" ");
   const secondary = words.slice(0, 5).join(" ");
-  const queries = [primary, secondary && `${secondary} official sources`]
-    .filter((query) => query && query.split(/\s+/).length >= 3);
-  return [...new Set(queries.length ? queries : ["latest web information and reliable sources"] )];
+  const queries = [];
+  if (primary) queries.push(primary);
+  if (secondary) queries.push(`${secondary} official sources`);
+  return [...new Set(queries.length ? queries : ["latest web information and reliable sources"])];
 }
 
 function httpsSourceUrl(value) {

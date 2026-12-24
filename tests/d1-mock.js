@@ -10,7 +10,7 @@ function minutesAgoIso(minutes) {
   return sqliteNow(new Date(Date.now() - minutes * 60_000));
 }
 
-export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
+export function createD1Mock({ fail = false, failHistoryWrites = false, failPrune = false } = {}) {
   const rateLimits = new Map();
   const authAttempts = [];
   const auditEvents = [];
@@ -206,7 +206,12 @@ export function createD1Mock({ fail = false, failHistoryWrites = false } = {}) {
           });
         },
         run() {
-          return enqueue(async () => executeRun(statement, bound));
+          return enqueue(async () => {
+            if (failPrune && statement.includes('DELETE FROM rate_limits')) {
+              throw new Error('d1 prune unavailable');
+            }
+            return executeRun(statement, bound);
+          });
         }
       };
       return api;

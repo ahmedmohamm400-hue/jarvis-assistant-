@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendConversationTurn,
+  capSavedConversation,
   cleanConversationHistory,
   clearConversationAfterServerConfirm,
   MAX_CONVERSATION_MESSAGES,
+  MAX_SAVED_CONVERSATION_ENTRIES,
   shouldImportLocalHistory
 } from '../conversation-utils.js';
 test('history sanitises roles, empty content and message size', () => {
@@ -15,6 +17,18 @@ test('history is bounded to the newest eight messages', () => {
   const history = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `message ${i}` }));
   const cleaned = cleanConversationHistory(history);
   assert.equal(cleaned.length, MAX_CONVERSATION_MESSAGES); assert.equal(cleaned[0].content, 'message 4'); assert.equal(cleaned.at(-1).content, 'message 11');
+});
+test('saved conversation is capped to the most recent 100 entries', () => {
+  const messages = Array.from({ length: 120 }, (_, index) => ({
+    role: index % 2 ? 'assistant' : 'user',
+    content: `message ${index}`
+  }));
+  const capped = capSavedConversation(messages);
+  assert.equal(MAX_SAVED_CONVERSATION_ENTRIES, 100);
+  assert.equal(capped.length, 100);
+  assert.equal(capped[0].content, 'message 20');
+  assert.equal(capped.at(-1).content, 'message 119');
+  assert.deepEqual(capSavedConversation(null), []);
 });
 test('completed turns append user and assistant messages in order', () => {
   const next = appendConversationTurn([{ role: 'user', content: 'Earlier' }], 'Follow-up', 'Answer');

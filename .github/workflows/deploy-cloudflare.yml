@@ -46,5 +46,8 @@ jobs:
           cp .cloudflare/worker/index.js dist/_worker.js
           cp .cloudflare/_routes.json dist/_routes.json
 
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply jarvis-memory --remote
+
       - name: Deploy to Cloudflare Pages
         run: npx wrangler pages deploy dist --project-name jarvis-assistant --branch "$GITHUB_REF_NAME"
