@@ -25,6 +25,18 @@ const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   }
 });
 
+export function onRequest() {
+  return new Response(JSON.stringify({ reply: "Method not allowed." }), {
+    status: 405,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      Allow: "POST",
+      "Cache-Control": "no-store, max-age=0",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}
+
 const isResearchRequest = (message) =>
   /\b(?:research|look\s*up|search|find\s+(?:out|sources|information)|latest|current|today|this\s+(?:week|month)|right\s+now|as\s+of\s+now|compare\s+(?:sources|studies|products)|what\s+happened\s+today)\b/i.test(message);
 

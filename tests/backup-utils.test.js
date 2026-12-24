@@ -7,8 +7,10 @@ import {
   cleanHabits,
   cleanJournal,
   cleanNotes,
+  clearBackupKeys,
   clearJarvisStorage,
   collectBackupPayload,
+  restoreBackupValues,
   sanitizeBackupData
 } from "../backup-utils.js";
 import { createMemoryStorage } from "./d1-mock.js";
@@ -66,4 +68,43 @@ test("export and clear cover every jarvis_ localStorage key", () => {
   assert.equal(storage.getItem("jarvis_voiceLanguage"), null);
   assert.equal(storage.getItem("jarvis_extraFutureKey"), null);
   assert.equal(storage.getItem("unrelated"), "keep-me");
+});
+
+test("backup restore clears omitted jarvis_ backup keys before writing", () => {
+  const storage = createMemoryStorage({
+    jarvis_notes: JSON.stringify([{ title: "Old note" }]),
+    jarvis_tasks: JSON.stringify([{ text: "Old task" }]),
+    jarvis_theme: JSON.stringify("dark"),
+    unrelated: "keep-me"
+  });
+  const restored = restoreBackupValues(
+    { tasks: [{ id: "t1", text: "Restored task", done: false }] },
+    {
+      clearBackupKeys: () => clearBackupKeys(storage),
+      set: (key, value) => {
+        storage.setItem(`jarvis_${key}`, JSON.stringify(value));
+        return true;
+      }
+    }
+  );
+  assert.equal(restored, true);
+  assert.equal(storage.getItem("jarvis_notes"), null);
+  assert.equal(storage.getItem("jarvis_theme"), null);
+  assert.deepEqual(JSON.parse(storage.getItem("jarvis_tasks")), [{ id: "t1", text: "Restored task", done: false }]);
+  assert.equal(storage.getItem("unrelated"), "keep-me");
+});
+
+test("backup restore reports storage.set failure without treating the write as successful", () => {
+  const storage = createMemoryStorage({
+    jarvis_notes: JSON.stringify([{ title: "Old note" }])
+  });
+  const restored = restoreBackupValues(
+    { notes: [{ id: "n1", title: "New note", body: "", createdAt: 1, pinned: false }] },
+    {
+      clearBackupKeys: () => clearBackupKeys(storage),
+      set: () => false
+    }
+  );
+  assert.equal(restored, false);
+  assert.equal(storage.getItem("jarvis_notes"), null);
 });

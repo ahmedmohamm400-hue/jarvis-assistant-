@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { onRequestPost } from "../functions/api/chat.js";
+import { onRequest, onRequestPost } from "../functions/api/chat.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const originalFetch = globalThis.fetch;
@@ -458,4 +458,28 @@ test("drops HTTPS URLs containing embedded credentials", async () => {
   const payload = await response.json();
   assert.equal(response.status, 200);
   assert.deepEqual(payload.sources, [{ title: "Safe URL", url: "https://example.com/public" }]);
+});
+
+function dispatchChat(request, requestEnv = env) {
+  const handlers = { POST: onRequestPost };
+  const handler = handlers[request.method] || onRequest;
+  return handler({ request, env: requestEnv });
+}
+
+test("unsupported chat methods return 405 JSON instead of falling through", async () => {
+  for (const method of ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
+    const response = await dispatchChat(new Request("https://jarvis.example/api/chat", { method }));
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get("Content-Type"), "application/json; charset=utf-8");
+    assert.equal(response.headers.get("Allow"), "POST");
+    assert.equal(response.headers.get("Cache-Control"), "no-store, max-age=0");
+    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.deepEqual(await response.json(), { reply: "Method not allowed." });
+  }
+});
+
+test("POST /api/chat still uses onRequestPost rather than the 405 fallback", async () => {
+  const response = await dispatchChat(makeRequest({ message: "Hello" }, { Authorization: "" }));
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).reply, "Authentication failed.");
 });

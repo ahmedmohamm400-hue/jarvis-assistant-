@@ -172,6 +172,14 @@ test("orb animation respects reduced-motion preferences", () => {
   assert.match(orb, /visibilitychange/);
 });
 
+test("backup restore clears existing keys and checks every storage write", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /restoreBackupValues\(values,/);
+  assert.match(js, /clearBackupKeys: \(\) => clearBackupKeys\(localStorage\)/);
+  assert.match(js, /set: \(key, value\) => storage\.set\(key, value\)/);
+  assert.match(js, /if \(!restored\) \{\s+showToast\('Could not restore this backup\. Check available browser storage\.', 'error'\);\s+return;/);
+});
+
 test("startup functions are all defined", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   for (const name of ["updateClock", "render", "renderTasks", "renderFinances", "renderReminders", "getBalance"]) {
