@@ -23,13 +23,13 @@ test("dashboard CSP allows the scripts, styles, fonts and same-origin APIs the U
   assert.match(headers, /style-src 'self' https:\/\/fonts\.googleapis\.com/);
   assert.match(headers, /font-src 'self' https:\/\/fonts\.gstatic\.com/);
   assert.match(headers, /connect-src 'self'/);
-  assert.doesNotMatch(html, /<script>/);
+  assert.equal(html.toLowerCase().includes("<script>"), false);
 });
 
 test("lab page uses an external stylesheet so CSP can stay free of unsafe-inline", () => {
   const lab = readFileSync(new URL("../public/lab.html", import.meta.url), "utf8");
   assert.match(lab, /href="\/lab.css"/);
-  assert.doesNotMatch(lab, /<style>/);
+  assert.equal(lab.toLowerCase().includes("<style>"), false);
   assert.match(headers, /\/lab\.html[\s\S]*style-src 'self'/);
   assert.doesNotMatch(headers, /unsafe-inline/);
 });

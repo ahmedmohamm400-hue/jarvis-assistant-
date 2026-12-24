@@ -34,6 +34,11 @@ const env = {
   JARVIS_DB: createDb()
 };
 
+function requestHostname(url) {
+  try { return new URL(String(url)).hostname; }
+  catch { return ""; }
+}
+
 function groqSuccess(content = "Good evening, Sir.") {
   return new Response(JSON.stringify({
     choices: [{ message: { content } }],
@@ -168,7 +173,7 @@ test("falls through from Groq to Gemini when Groq is rate-limited", async () => 
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push(String(url));
-    if (String(url).includes("api.groq.com")) {
+    if (requestHostname(url) === "api.groq.com") {
       return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
     }
     assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
@@ -194,7 +199,7 @@ test("skips Gemini when GEMINI_API_KEY is missing and uses Workers AI", async ()
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(String(url));
-    if (String(url).includes("api.groq.com")) {
+    if (requestHostname(url) === "api.groq.com") {
       return new Response(JSON.stringify({ error: "quota" }), { status: 402 });
     }
     assert.fail(`unexpected fetch: ${url}`);
@@ -223,10 +228,10 @@ test("falls through from Gemini to Workers AI after Groq fails", async () => {
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(String(url));
-    if (String(url).includes("api.groq.com")) {
+    if (requestHostname(url) === "api.groq.com") {
       return new Response("nope", { status: 500 });
     }
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (requestHostname(url) === "generativelanguage.googleapis.com") {
       return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503 });
     }
     assert.fail(`unexpected fetch: ${url}`);
@@ -348,7 +353,7 @@ test("locks out an IP after repeated failed chat passwords", async () => {
 
 test("does not overwrite a Groq error with an unconfigured Workers AI message", async () => {
   globalThis.fetch = async (url) => {
-    if (String(url).includes("api.groq.com")) {
+    if (requestHostname(url) === "api.groq.com") {
       return new Response(JSON.stringify({ error: "quota" }), { status: 402 });
     }
     assert.fail(`unexpected fetch: ${url}`);
@@ -367,7 +372,7 @@ test("gives Gemini its own timeout budget after Groq hangs", async () => {
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push(String(url));
-    if (String(url).includes("api.groq.com")) {
+    if (requestHostname(url) === "api.groq.com") {
       return new Promise((_, reject) => {
         options.signal.addEventListener("abort", () => {
           const error = new Error("aborted");
