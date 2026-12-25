@@ -915,6 +915,49 @@ test("extracts streamed Groq usage from usage and x_groq.usage payloads", async 
   assert.equal((await readSseEvents(omitted)).find((item) => item.event === "done").data.usage, null);
 });
 
+test("binds EventContext.waitUntil and does not emit an error SSE event after done", async () => {
+  const db = createDb();
+  const pending = [];
+  globalThis.fetch = async () => groqStream(["All systems ready, Sir."]);
+  const context = {
+    request: makeRequest({ message: "Status report.", stream: true }),
+    env: { ...env, JARVIS_DB: db },
+    waitUntil(promise) {
+      if (this !== context) throw new TypeError("Illegal invocation");
+      pending.push(promise);
+    }
+  };
+  const response = await onRequestPost(context);
+  const events = await readSseEvents(response);
+  const doneIndex = events.findIndex((item) => item.event === "done");
+  assert.ok(doneIndex >= 0);
+  assert.equal(events[doneIndex].data.reply, "All systems ready, Sir.");
+  assert.equal(events.slice(doneIndex + 1).some((item) => item.event === "error"), false);
+  assert.equal(events.some((item) => item.event === "error"), false);
+  assert.equal(pending.length, 1);
+  await Promise.all(pending);
+  assert.equal(db.messages.length, 2);
+  assert.equal(db.messages[1].content, "All systems ready, Sir.");
+});
+
+test("falls back to awaiting persistence when waitUntil throws after done", async () => {
+  const db = createDb();
+  globalThis.fetch = async () => groqStream(["All systems ready, Sir."]);
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Status report.", stream: true }),
+    env: { ...env, JARVIS_DB: db },
+    waitUntil() {
+      throw new TypeError("Illegal invocation");
+    }
+  });
+  const events = await readSseEvents(response);
+  const doneIndex = events.findIndex((item) => item.event === "done");
+  assert.ok(doneIndex >= 0);
+  assert.equal(events.slice(doneIndex + 1).some((item) => item.event === "error"), false);
+  assert.equal(db.messages.length, 2);
+  assert.equal(db.messages[1].content, "All systems ready, Sir.");
+});
+
 test("emits the SSE done event before waitUntil persistence finishes", async () => {
   const db = createDb();
   let release;

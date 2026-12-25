@@ -467,6 +467,7 @@ test("monthly cloud quota turns cloud voice off while per-minute limits use a sh
   const failure = mainJs.slice(mainJs.indexOf("function handleCloudTtsFailure("), mainJs.indexOf("function startCloudAudioAnalyser("));
   assert.match(failure, /response\.headers\.get\('X-TTS-Reason'\) === 'quota'/);
   assert.match(failure, /cloudVoiceOff = true/);
+  assert.doesNotMatch(failure, /response\.status === 503/);
   assert.match(failure, /applyCloudRateLimitCooldown\(response\)/);
   assert.match(mainJs, /function applyCloudRateLimitCooldown\(response\) \{[\s\S]*Retry-After[\s\S]*cloudVoiceCooldownUntil = Date\.now\(\)/);
   const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
@@ -484,8 +485,10 @@ test("prefetches at most one next cloud chunk and aborts that prefetch on cancel
   const stop = mainJs.slice(mainJs.indexOf("function stopCloudPlayback("), mainJs.indexOf("function cloudTtsHeaders("));
   assert.match(stop, /abortCloudPrefetch\(\)/);
   assert.match(mainJs, /function abortCloudPrefetch\(\) \{[\s\S]*cloudPrefetch\.controller\.abort\(\)/);
-  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, voice, chunks\[index \+ 1\] \|\| ''\)/);
-  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, voice, nextQueuedCloudChunk\(chunks, index\)\)/);
+  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, null, chunks\[index \+ 1\] \|\| ''\)/);
+  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, null, nextQueuedCloudChunk\(chunks, index\)\)/);
+  const enqueue = mainJs.slice(mainJs.indexOf("function enqueueStreamingSpeech("), mainJs.indexOf("function streamingSpeechIsIdle("));
+  assert.match(enqueue, /if \(cloudAudioSource && !cloudPrefetch && canPrefetchCloudChunk\(\)\) \{\s+prefetchCloudChunk\(chunkSpeechText\(spoken\)\[0\], speechGeneration\);/);
 });
 
 test("HUD readout shows Neural2-B for cloud playback and the browser voice on fallback", () => {
@@ -497,7 +500,19 @@ test("HUD readout shows Neural2-B for cloud playback and the browser voice on fa
   const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
   assert.match(player, /cloudVoiceHudActive = true;\s+updateVoiceReadout\(\);/);
   const chunkPlayer = mainJs.slice(mainJs.indexOf("async function playSpeechChunk("), mainJs.indexOf("async function playSpeech("));
-  assert.match(chunkPlayer, /cloudVoiceHudActive = false;\s+updateVoiceReadout\(voice\);/);
+  assert.match(chunkPlayer, /cloudVoiceHudActive = false;\s+updateVoiceReadout\(resolvedVoice\);/);
+});
+
+test("cloud Neural2-B playback starts without waiting for browser voiceschanged", () => {
+  const playSpeech = mainJs.slice(mainJs.indexOf("async function playSpeech("), mainJs.indexOf("function setChatBusy("));
+  const pump = mainJs.slice(mainJs.indexOf("async function pumpStreamingSpeech("), mainJs.indexOf("function enqueueStreamingSpeech("));
+  const chunkPlayer = mainJs.slice(mainJs.indexOf("async function playSpeechChunk("), mainJs.indexOf("async function playSpeech("));
+  assert.doesNotMatch(playSpeech, /await loadSpeechVoices\(\)/);
+  assert.doesNotMatch(pump, /await loadSpeechVoices\(\)/);
+  const cloudAt = chunkPlayer.indexOf("await playCloudChunk(");
+  const voicesAt = chunkPlayer.indexOf("await loadSpeechVoices()");
+  assert.ok(cloudAt >= 0, "playSpeechChunk must try cloud playback first");
+  assert.ok(voicesAt > cloudAt, "browser voices must load only after cloud playback falls back");
 });
 
 test("reduced-motion and cloud chunk cleanup stop the analyser and disconnect audio nodes", () => {

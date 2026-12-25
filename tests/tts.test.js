@@ -312,7 +312,51 @@ test("does not treat unrelated D1 errors as a missing tts_usage table", async ()
     request: makeRequest({ text: "Good evening." }),
     env: envWith(db)
   });
-  assert.equal(response.status, 429);
-  assert.equal(response.headers.get("X-TTS-Reason"), "quota");
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("X-TTS-Reason"), null);
   assert.equal(db.statements.some((sql) => /CREATE TABLE IF NOT EXISTS tts_usage/i.test(sql)), false);
+});
+
+test("returns 503 without a quota header when reserveCharacters throws, and 429 with quota only when the monthly cap is exhausted", async () => {
+  globalThis.fetch = async () => assert.fail("must not call Google");
+
+  const transientDb = createSqliteD1();
+  const originalPrepare = transientDb.prepare.bind(transientDb);
+  transientDb.prepare = (sql) => {
+    if (String(sql).includes("INSERT INTO tts_usage")) {
+      return {
+        bind() {
+          return this;
+        },
+        async first() {
+          throw new Error("D1_ERROR: database is locked");
+        }
+      };
+    }
+    return originalPrepare(sql);
+  };
+  const transient = await onRequestPost({
+    request: makeRequest({ text: "Good evening." }),
+    env: envWith(transientDb)
+  });
+  assert.equal(transient.status, 503);
+  assert.equal(transient.headers.get("X-TTS-Reason"), null);
+
+  const exhaustedDb = createSqliteD1();
+  exhaustedDb.sqlite.prepare("INSERT INTO tts_usage (month, chars) VALUES (strftime('%Y-%m', 'now'), ?)").run(TTS_MONTHLY_CHAR_CAP);
+  const exhausted = await onRequestPost({
+    request: makeRequest({ text: "Hi" }),
+    env: envWith(exhaustedDb)
+  });
+  assert.equal(exhausted.status, 429);
+  assert.equal(exhausted.headers.get("X-TTS-Reason"), "quota");
+});
+
+test("does not permanently disable cloud voice on transient 503 TTS errors", () => {
+  const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const failure = main.slice(main.indexOf("function handleCloudTtsFailure("), main.indexOf("function startCloudAudioAnalyser("));
+  assert.doesNotMatch(failure, /response\.status === 503/);
+  assert.doesNotMatch(failure, /if \(response\.status === 503\) cloudVoiceOff = true/);
+  assert.match(failure, /response\.headers\.get\('X-TTS-Reason'\) === 'quota'/);
+  assert.match(failure, /cloudVoiceOff = true/);
 });
