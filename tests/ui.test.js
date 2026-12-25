@@ -117,7 +117,7 @@ test("voice mode stays active and resumes listening after spoken replies", () =>
   assert.match(js, /function scheduleVoiceRestart\(delay = 350\)/);
   assert.match(js, /function startVoiceRecognition\(\)/);
   assert.match(js, /void talk\(transcript\)\.finally\(\(\) => scheduleVoiceRestart\(450\)\)/);
-  assert.match(js, /if \(voiceSessionActive\) await respond\(finalReply, \{ sources: data\.sources \}\)/);
+  assert.match(js, /if \(voiceSessionActive\) await respond\(finalReply, replyOptions\)/);
   assert.match(js, /button\.disabled = chatPending && !voiceSessionActive && !speechOutputActive/);
   assert.match(html, /Say “stop” during a reply to interrupt and continue/);
 });
@@ -128,7 +128,7 @@ test("voice reply playback waits for completion and releases on cancellation", (
   assert.match(js, /utterance\.onend = \(\) => finish\(true\)/);
   assert.match(js, /utterance\.onerror = \(event\) => finish\(false, event\?\.error \|\| 'error'\)/);
   assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
-  assert.match(js, /await respond\(finalReply, \{ sources: data\.sources \}\)/);
+  assert.match(js, /await respond\(finalReply, replyOptions\)/);
 });
 
 test("the microphone control interrupts active speech and stays enabled while speaking", () => {
@@ -170,7 +170,8 @@ test("talk ignores stale turns and streamed speech waiters resolve on early pump
   assert.match(js, /function releaseIdleStreamingSpeech\(\)/);
   assert.match(js, /function respond\(message, options = \{\}\) \{[\s\S]*streamedReplyText = '';/);
   assert.match(js, /function cancelSpeechPlayback\(\) \{[\s\S]*streamedReplyText = '';/);
-  assert.match(talk, /lastReply = finalReply;\s+streamedReplyText = '';/);
+  assert.match(talk, /if \(reply\) lastReply = finalReply;\s+streamedReplyText = '';/);
+  assert.match(js, /function respond\(message, options = \{\}\) \{[\s\S]*options\.recordLastReply !== false/);
   assert.match(js, /createStreamingSentenceExtractor/);
   assert.match(pump, /speechSentenceQueue\.cancel\(\)/);
   assert.match(pump, /finally \{[\s\S]*notifyStreamingSpeechWaiters\(\)/);
@@ -179,14 +180,16 @@ test("talk ignores stale turns and streamed speech waiters resolve on early pump
 test("short streamed replies that finish TTS before SSE done are not spoken twice", async () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
-  const start = talk.indexOf("    if (mediaType === 'text/event-stream') {\n      lastReply = finalReply;");
-  const end = talk.indexOf("    } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });\n    else respond(finalReply, { sources: data.sources });");
+  const start = talk.indexOf("    if (mediaType === 'text/event-stream') {\n      if (reply) lastReply = finalReply;");
+  const end = talk.indexOf("    } else if (voiceSessionActive) await respond(finalReply, replyOptions);\n    else respond(finalReply, replyOptions);");
   assert.ok(start >= 0 && end > start, "stream completion branch must stay in talk()");
   const snippet = talk.slice(start, end + 5);
   const speakCalls = [];
   const context = {
     mediaType: "text/event-stream",
     lastReply: "",
+    reply: "Ready, Sir.",
+    replyOptions: { sources: [] },
     finalReply: "Ready, Sir.",
     streamedReplyText: "Ready, Sir.",
     setStreamingCursor() {},
@@ -246,22 +249,94 @@ test("empty SSE streams that close without done do not pollute conversation hist
     chatStreamActive: true,
     voiceSessionActive: false,
     speakReplies: false,
+    lastReply: "",
+    lastChatPrompt: "Hello",
+    lastTurnFailed: false,
     conversationHistory: [{ role: "user", content: "Hello" }],
     savedConversation: [{ role: "user", content: "Hello" }],
     setStreamingCursor() {},
     setAssistantMode() {},
     returnToIdle() {},
-    respond(message) {
-      responses.push(message);
+    syncResponseActions() {},
+    respond(message, options = {}) {
+      responses.push({ message, options });
+      if (options.recordLastReply !== false) context.lastReply = message;
     }
   };
   const historyBefore = JSON.stringify(context.conversationHistory);
   const savedBefore = JSON.stringify(context.savedConversation);
   await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
-  assert.deepEqual(responses, ["The chat stream ended before a reply arrived. Please try again."]);
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].message, "The chat stream ended before a reply arrived. Please try again.");
+  assert.equal(responses[0].options.recordLastReply, false);
   assert.equal(context.chatStreamActive, false);
+  assert.equal(context.lastTurnFailed, true);
+  assert.equal(context.lastReply, "");
   assert.equal(JSON.stringify(context.conversationHistory), historyBefore);
   assert.equal(JSON.stringify(context.savedConversation), savedBefore);
+});
+
+test("dropped SSE streams show Retry without copying error text into lastReply", async () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  const guard = "if (!donePayload && !String(streamedReplyText || '').trim()) {";
+  const start = talk.indexOf(guard);
+  const end = talk.indexOf("      data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };");
+  assert.ok(start >= 0 && end > start, "empty-stream guard must stay next to SSE completion");
+  const snippet = talk.slice(start, end);
+  assert.match(snippet, /lastTurnFailed = true/);
+  assert.match(snippet, /recordLastReply: false/);
+  assert.match(snippet, /syncResponseActions\(\)/);
+
+  const elements = {
+    "response-copy": { hidden: true, disabled: true, textContent: "Copy" },
+    "response-retry": { hidden: true, disabled: true, textContent: "Retry" },
+    "response-actions": { hidden: true }
+  };
+  const responses = [];
+  const context = {
+    donePayload: null,
+    streamedReplyText: "",
+    chatStreamActive: true,
+    chatPending: false,
+    voiceSessionActive: false,
+    speakReplies: false,
+    lastReply: "",
+    lastChatPrompt: "Status report",
+    lastTurnFailed: false,
+    setStreamingCursor() {},
+    setAssistantMode() {},
+    returnToIdle() {},
+    respond(message, options = {}) {
+      responses.push(message);
+      if (options.recordLastReply !== false) context.lastReply = message;
+      context.syncResponseActions();
+    },
+    currentCopyableReply() {
+      return String(context.lastReply || "").trim();
+    },
+    $(id) {
+      return elements[id] || null;
+    },
+    syncResponseActions() {
+      const busy = context.chatPending || context.chatStreamActive;
+      const canCopy = Boolean(context.currentCopyableReply()) && !busy;
+      const canRetry = context.lastTurnFailed && Boolean(context.lastChatPrompt) && !busy;
+      elements["response-copy"].hidden = !canCopy;
+      elements["response-copy"].disabled = !canCopy;
+      elements["response-retry"].hidden = !canRetry;
+      elements["response-retry"].disabled = !canRetry;
+      elements["response-actions"].hidden = !(canCopy || canRetry);
+    }
+  };
+  await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
+  assert.deepEqual(responses, ["The chat stream ended before a reply arrived. Please try again."]);
+  assert.equal(context.lastTurnFailed, true);
+  assert.equal(context.lastReply, "", "dropped SSE error text must not populate lastReply");
+  assert.equal(elements["response-retry"].hidden, false);
+  assert.equal(elements["response-retry"].disabled, false);
+  assert.equal(elements["response-copy"].hidden, true);
+  assert.equal(elements["response-copy"].disabled, true);
 });
 
 test("empty /api/chat replies render the fallback error and enable Retry without polluting history", async () => {
@@ -317,9 +392,9 @@ test("empty /api/chat replies render the fallback error and enable Retry without
     finishStreamingSpeech: async () => {},
     setAssistantMode() {},
     returnToIdle() {},
-    respond(message) {
+    respond(message, options = {}) {
       responses.push(message);
-      context.lastReply = message;
+      if (options.recordLastReply !== false) context.lastReply = message;
     },
     currentCopyableReply() {
       return String(context.lastReply || "").trim();
@@ -343,11 +418,14 @@ test("empty /api/chat replies render the fallback error and enable Retry without
   await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
   assert.deepEqual(responses, ["I received an empty response from the chat service. Please try again."]);
   assert.equal(context.lastTurnFailed, true);
+  assert.equal(context.lastReply, "", "empty-reply error text must not populate lastReply");
   assert.equal(JSON.stringify(context.conversationHistory), historyBefore);
   assert.equal(JSON.stringify(context.savedConversation), savedBefore);
   assert.deepEqual(context.storage.writes, []);
   assert.equal(elements["response-retry"].hidden, false);
   assert.equal(elements["response-retry"].disabled, false);
+  assert.equal(elements["response-copy"].hidden, true);
+  assert.equal(elements["response-copy"].disabled, true);
 });
 
 test("streaming HUD shows a responding cursor and keeps the message field available", () => {

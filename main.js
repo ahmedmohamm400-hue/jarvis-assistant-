@@ -697,10 +697,10 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
     return;
   }
   if (!isChatUnlocked()) {
-    respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false });
+    respond('Conversation context cleared from this device. Unlock chat to clear the server copy.', { speak: false, recordLastReply: false });
     return;
   }
-  respond(successMessage || 'Saved conversation history cleared.', { speak: false });
+  respond(successMessage || 'Saved conversation history cleared.', { speak: false, recordLastReply: false });
 }
 
 function memoryAuthHeaders() {
@@ -994,7 +994,11 @@ function ensureCloudAudioContext() {
 }
 
 function cloudVoiceUsesBrowserSelection() {
-  return Boolean(String(voiceName || '').trim());
+  const selectedName = String(voiceName || '').trim();
+  if (!selectedName) return false;
+  const selected = (Array.isArray(cachedSpeechVoices) ? cachedSpeechVoices : [])
+    .find((voice) => voice?.name === selectedName);
+  return Boolean(selected && voiceMatchesLanguage(selected, voiceLanguage));
 }
 
 async function resumeCloudAudioContext() {
@@ -1446,7 +1450,7 @@ function respond(message, options = {}) {
   const text = String(message ?? '').trim();
   if (!text) return Promise.resolve(false);
 
-  lastReply = text;
+  if (options.recordLastReply !== false) lastReply = text;
   streamedReplyText = '';
   renderResponse(text, options.sources);
   syncResponseActions();
@@ -1982,9 +1986,11 @@ async function talk(message) {
       if (!donePayload && !String(streamedReplyText || '').trim()) {
         chatStreamActive = false;
         setStreamingCursor(false);
+        lastTurnFailed = true;
         const failureReply = 'The chat stream ended before a reply arrived. Please try again.';
-        if (voiceSessionActive) await respond(failureReply);
-        else respond(failureReply);
+        if (voiceSessionActive) await respond(failureReply, { recordLastReply: false });
+        else respond(failureReply, { recordLastReply: false });
+        syncResponseActions();
         if (!speakReplies) {
           setAssistantMode('error');
           returnToIdle(3_500);
@@ -1997,6 +2003,9 @@ async function talk(message) {
     if (turn !== chatTurnGeneration) return;
     const reply = typeof data.reply === 'string' ? data.reply.trim() : streamedReplyText.trim();
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
+    const replyOptions = reply
+      ? { sources: data.sources }
+      : { sources: data.sources, recordLastReply: false };
     updateTokenUsage(data.usage);
     if (reply) {
       conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
@@ -2009,7 +2018,7 @@ async function talk(message) {
       renderConversationLog(savedConversation);
     }
     if (mediaType === 'text/event-stream') {
-      lastReply = finalReply;
+      if (reply) lastReply = finalReply;
       streamedReplyText = '';
       setStreamingCursor(false);
       renderResponse(finalReply, data.sources);
@@ -2024,10 +2033,10 @@ async function talk(message) {
       } else if (!speakReplies) {
         setAssistantMode('responding');
         returnToIdle(1_100);
-      } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
-      else respond(finalReply, { sources: data.sources });
-    } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
-    else respond(finalReply, { sources: data.sources });
+      } else if (voiceSessionActive) await respond(finalReply, replyOptions);
+      else respond(finalReply, replyOptions);
+    } else if (voiceSessionActive) await respond(finalReply, replyOptions);
+    else respond(finalReply, replyOptions);
     lastTurnFailed = !reply;
     syncResponseActions();
   } catch (error) {
@@ -2038,14 +2047,14 @@ async function talk(message) {
     if (error?.name === 'AbortError') {
       if (chatAbortReason === 'barge-in') return;
       lastTurnFailed = true;
-      if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.');
-      else respond('The request took too long and was stopped. Please try again.');
+      if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.', { recordLastReply: false });
+      else respond('The request took too long and was stopped. Please try again.', { recordLastReply: false });
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
       lastTurnFailed = true;
       const failureReply = `I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`;
-      if (voiceSessionActive) await respond(failureReply);
-      else respond(failureReply);
+      if (voiceSessionActive) await respond(failureReply, { recordLastReply: false });
+      else respond(failureReply, { recordLastReply: false });
       if (!speakReplies) {
         setAssistantMode('error');
         returnToIdle(3_500);
@@ -2421,6 +2430,7 @@ if (voiceLanguageSelect) {
     setText('assistant-activity', `VOICE LANGUAGE · ${voiceLanguage}`);
     populateVoiceSelect();
     updateVoiceReadout();
+    abortCloudPrefetch();
   });
 }
 
@@ -2430,6 +2440,7 @@ if (voiceOutputSelect) {
     voiceName = String(voiceOutputSelect.value || '').trim().slice(0, 180);
     storage.set('voiceName', voiceName);
     updateVoiceReadout();
+    abortCloudPrefetch();
   });
 }
 

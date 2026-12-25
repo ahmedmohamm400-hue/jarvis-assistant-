@@ -695,7 +695,7 @@ test("a settled AudioContext.resume clears the timeout instead of falling back",
 });
 
 test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural2-B HUD", async () => {
-  assert.match(mainJs, /function cloudVoiceUsesBrowserSelection\(\) \{\s+return Boolean\(String\(voiceName \|\| ''\)\.trim\(\)\);/);
+  assert.match(mainJs, /function cloudVoiceUsesBrowserSelection\(\) \{[\s\S]*voiceMatchesLanguage\(selected, voiceLanguage\)/);
   const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
   assert.match(player, /cloudVoiceUsesBrowserSelection\(\)/);
   assert.match(mainJs, /function canPrefetchCloudChunk\(\) \{[\s\S]*!cloudVoiceUsesBrowserSelection\(\)/);
@@ -723,6 +723,7 @@ test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural
     cloudVoiceHudActive: true,
     cloudAudioContext: { state: "running" },
     cachedSpeechVoices: [{ name: "Daniel", lang: "en-GB" }],
+    voiceMatchesLanguage,
     CLOUD_VOICE_READOUT: "NEURAL2-B (CLOUD)",
     cloudVoiceCooldownActive: () => false,
     resumeCloudAudioContext: async () => {
@@ -751,7 +752,8 @@ test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural
      ${mainJs.slice(readoutStart, readoutEnd)}
      this.playCloudChunk = playCloudChunk;
      this.canPrefetchCloudChunk = canPrefetchCloudChunk;
-     this.updateVoiceReadout = updateVoiceReadout;`,
+     this.updateVoiceReadout = updateVoiceReadout;
+     this.cloudVoiceUsesBrowserSelection = cloudVoiceUsesBrowserSelection;`,
     context
   );
 
@@ -770,4 +772,97 @@ test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural
   assert.equal(fetchCalls, 2, "Auto must still prefetch/fetch Cloud Neural2-B audio");
   context.updateVoiceReadout();
   assert.equal(readout.text, "VOICE · NEURAL2-B (CLOUD)");
+});
+
+test("stale or language-mismatched voiceName still allows Cloud Neural2-B TTS", async () => {
+  const helperStart = mainJs.indexOf("function cloudVoiceUsesBrowserSelection(");
+  const helperEnd = mainJs.indexOf("async function resumeCloudAudioContext(");
+  const prefetchStart = mainJs.indexOf("function canPrefetchCloudChunk(");
+  const prefetchEnd = mainJs.indexOf("function prefetchCloudChunk(");
+  const playStart = mainJs.indexOf("async function playCloudChunk(");
+  const playEnd = mainJs.indexOf("function unlockSpeechAudio(");
+  const readoutStart = mainJs.indexOf("function updateVoiceReadout(");
+  const readoutEnd = mainJs.indexOf("function syncVoiceControls(");
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+
+  const readout = { text: "" };
+  let resumeCalls = 0;
+  let fetchCalls = 0;
+  const context = {
+    voiceName: "Imported Missing Voice",
+    voiceLanguage: "en-GB",
+    cloudVoiceOff: false,
+    cloudVoiceHudActive: true,
+    cloudAudioContext: { state: "running" },
+    cachedSpeechVoices: [
+      { name: "Daniel", lang: "en-GB" },
+      { name: "Anna", lang: "de-DE" }
+    ],
+    voiceMatchesLanguage,
+    CLOUD_VOICE_READOUT: "NEURAL2-B (CLOUD)",
+    cloudVoiceCooldownActive: () => false,
+    resumeCloudAudioContext: async () => {
+      resumeCalls += 1;
+      return true;
+    },
+    AbortController,
+    cloudTtsAbort: null,
+    takePrefetchedCloudAudio: async () => {
+      fetchCalls += 1;
+      return undefined;
+    },
+    fetchCloudTtsAudio: async () => {
+      fetchCalls += 1;
+      return null;
+    },
+    resolveSpeechVoice: () => ({ name: "Daniel", lang: "en-GB" }),
+    setText(id, value) {
+      if (id === "voice-readout") readout.text = value;
+    }
+  };
+  vm.runInNewContext(
+    `${mainJs.slice(helperStart, helperEnd)}
+     ${mainJs.slice(prefetchStart, prefetchEnd)}
+     ${mainJs.slice(playStart, playEnd)}
+     ${mainJs.slice(readoutStart, readoutEnd)}
+     this.playCloudChunk = playCloudChunk;
+     this.canPrefetchCloudChunk = canPrefetchCloudChunk;
+     this.updateVoiceReadout = updateVoiceReadout;
+     this.cloudVoiceUsesBrowserSelection = cloudVoiceUsesBrowserSelection;`,
+    context
+  );
+
+  assert.equal(context.cloudVoiceUsesBrowserSelection(), false, "missing imported voiceName must not count as a browser override");
+  assert.equal(context.canPrefetchCloudChunk(), true, "stale voiceName must keep Cloud prefetch eligible");
+  assert.equal(await context.playCloudChunk("Good evening, Sir.", 1), null);
+  assert.equal(resumeCalls, 1, "stale voiceName must still resume AudioContext for Cloud Neural2-B");
+  assert.equal(fetchCalls, 2, "stale voiceName must still prefetch/fetch Cloud Neural2-B audio");
+  context.updateVoiceReadout();
+  assert.equal(readout.text, "VOICE · NEURAL2-B (CLOUD)");
+
+  context.voiceName = "Anna";
+  context.voiceLanguage = "en-GB";
+  context.cloudVoiceHudActive = true;
+  resumeCalls = 0;
+  fetchCalls = 0;
+  assert.equal(context.cloudVoiceUsesBrowserSelection(), false, "language-mismatched voiceName must not count as a browser override");
+  assert.equal(context.canPrefetchCloudChunk(), true, "language-mismatched voiceName must keep Cloud prefetch eligible");
+  assert.equal(await context.playCloudChunk("Good evening, Sir.", 1), null);
+  assert.equal(resumeCalls, 1, "language-mismatched voiceName must still use Cloud Neural2-B");
+  assert.equal(fetchCalls, 2);
+  context.updateVoiceReadout();
+  assert.equal(readout.text, "VOICE · NEURAL2-B (CLOUD)");
+});
+
+test("voice-output and voice-language changes abort Cloud prefetch", () => {
+  const languageHandler = mainJs.slice(
+    mainJs.indexOf("const voiceLanguageSelect = $('voice-language');"),
+    mainJs.indexOf("const voiceOutputSelect = $('voice-output');")
+  );
+  const outputHandler = mainJs.slice(
+    mainJs.indexOf("const voiceOutputSelect = $('voice-output');"),
+    mainJs.indexOf("const voiceRateInput = $('voice-rate');")
+  );
+  assert.match(languageHandler, /abortCloudPrefetch\(\)/);
+  assert.match(outputHandler, /abortCloudPrefetch\(\)/);
 });
