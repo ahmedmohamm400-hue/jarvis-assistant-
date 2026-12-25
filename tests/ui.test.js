@@ -221,6 +221,49 @@ test("short streamed replies that finish TTS before SSE done are not spoken twic
   assert.equal(context.streamedReplyText, "");
 });
 
+test("empty SSE streams that close without done do not pollute conversation history", async () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  const guard = "if (!donePayload && !String(streamedReplyText || '').trim()) {";
+  const guardAt = talk.indexOf(guard);
+  const historyAt = talk.indexOf("conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);");
+  assert.ok(guardAt >= 0, "talk() must treat empty SSE streams without done as failed turns");
+  assert.ok(historyAt > guardAt, "failed empty streams must return before conversationHistory is updated");
+  assert.match(talk, /The chat stream ended before a reply arrived\. Please try again\./);
+  assert.doesNotMatch(
+    talk.slice(guardAt, historyAt),
+    /appendConversationTurn|savedConversation|storage\.set\('conversationHistory'/
+  );
+
+  const start = talk.indexOf(guard);
+  const end = talk.indexOf("      data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };");
+  assert.ok(start >= 0 && end > start, "empty-stream guard must stay next to SSE completion");
+  const snippet = talk.slice(start, end);
+  const responses = [];
+  const context = {
+    donePayload: null,
+    streamedReplyText: "",
+    chatStreamActive: true,
+    voiceSessionActive: false,
+    speakReplies: false,
+    conversationHistory: [{ role: "user", content: "Hello" }],
+    savedConversation: [{ role: "user", content: "Hello" }],
+    setStreamingCursor() {},
+    setAssistantMode() {},
+    returnToIdle() {},
+    respond(message) {
+      responses.push(message);
+    }
+  };
+  const historyBefore = JSON.stringify(context.conversationHistory);
+  const savedBefore = JSON.stringify(context.savedConversation);
+  await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
+  assert.deepEqual(responses, ["The chat stream ended before a reply arrived. Please try again."]);
+  assert.equal(context.chatStreamActive, false);
+  assert.equal(JSON.stringify(context.conversationHistory), historyBefore);
+  assert.equal(JSON.stringify(context.savedConversation), savedBefore);
+});
+
 test("streaming HUD shows a responding cursor and keeps the message field available", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");

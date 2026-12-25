@@ -2,7 +2,17 @@ import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { onRequest, onRequestPost, TTS_MAX_BODY_BYTES, TTS_MAX_CHARS, TTS_MONTHLY_CHAR_CAP } from "../functions/api/tts.js";
+import {
+  clampTtsSpeakingRate,
+  onRequest,
+  onRequestPost,
+  TTS_MAX_BODY_BYTES,
+  TTS_MAX_CHARS,
+  TTS_MONTHLY_CHAR_CAP,
+  TTS_SPEAKING_RATE_DEFAULT,
+  TTS_SPEAKING_RATE_MAX,
+  TTS_SPEAKING_RATE_MIN
+} from "../functions/api/tts.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -181,6 +191,7 @@ test("synthesizes Neural2-B audio under the monthly free-tier cap", async () => 
     const payload = JSON.parse(options.body);
     assert.equal(payload.voice.name, "en-GB-Neural2-B");
     assert.equal(payload.input.text, "Good evening.");
+    assert.equal(payload.audioConfig.speakingRate, TTS_SPEAKING_RATE_DEFAULT);
     return googleSuccess();
   };
   const db = createSqliteD1();
@@ -350,6 +361,56 @@ test("returns 503 without a quota header when reserveCharacters throws, and 429 
   });
   assert.equal(exhausted.status, 429);
   assert.equal(exhausted.headers.get("X-TTS-Reason"), "quota");
+});
+
+async function speakingRateFor(body) {
+  let speakingRate = null;
+  globalThis.fetch = async (_url, options) => {
+    speakingRate = JSON.parse(options.body).audioConfig.speakingRate;
+    return googleSuccess();
+  };
+  const response = await onRequestPost({
+    request: makeRequest(body),
+    env: envWith(createSqliteD1())
+  });
+  assert.equal(response.status, 200);
+  return speakingRate;
+}
+
+test("clamps optional Cloud TTS speakingRate into the free Neural2 range", () => {
+  assert.equal(TTS_SPEAKING_RATE_DEFAULT, 0.95);
+  assert.equal(TTS_SPEAKING_RATE_MIN, 0.7);
+  assert.equal(TTS_SPEAKING_RATE_MAX, 1.2);
+  assert.equal(clampTtsSpeakingRate(1.05), 1.05);
+  assert.equal(clampTtsSpeakingRate(0.7), 0.7);
+  assert.equal(clampTtsSpeakingRate(1.2), 1.2);
+  assert.equal(clampTtsSpeakingRate(0.5), 0.7);
+  assert.equal(clampTtsSpeakingRate(1.5), 1.2);
+  assert.equal(clampTtsSpeakingRate(undefined), 0.95);
+  assert.equal(clampTtsSpeakingRate(null), 0.95);
+  assert.equal(clampTtsSpeakingRate("fast"), 0.95);
+  assert.equal(clampTtsSpeakingRate(Number.NaN), 0.95);
+});
+
+test("passes a valid Cloud TTS rate through as audioConfig.speakingRate", async () => {
+  assert.equal(await speakingRateFor({ text: "Good evening.", rate: 1.05 }), 1.05);
+});
+
+test("clamps out-of-range Cloud TTS rates before calling Google", async () => {
+  assert.equal(await speakingRateFor({ text: "Good evening.", rate: 0.5 }), 0.7);
+  assert.equal(await speakingRateFor({ text: "Good evening.", rate: 1.5 }), 1.2);
+});
+
+test("defaults missing or invalid Cloud TTS rates to 0.95", async () => {
+  assert.equal(await speakingRateFor({ text: "Good evening." }), 0.95);
+  assert.equal(await speakingRateFor({ text: "Good evening.", rate: "fast" }), 0.95);
+  assert.equal(await speakingRateFor({ text: "Good evening.", rate: null }), 0.95);
+});
+
+test("dashboard sends the Voice Speed slider value as Cloud TTS rate", () => {
+  const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const fetchCloud = main.slice(main.indexOf("async function fetchCloudTtsAudio("), main.indexOf("function canPrefetchCloudChunk("));
+  assert.match(fetchCloud, /JSON\.stringify\(\{ text: chunk, rate: speechRate \}\)/);
 });
 
 test("does not permanently disable cloud voice on transient 503 TTS errors", () => {

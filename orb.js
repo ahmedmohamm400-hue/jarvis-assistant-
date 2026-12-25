@@ -504,9 +504,26 @@ if (host) {
       modeObserver.disconnect();
       document.removeEventListener('visibilitychange', startLoop);
       window.removeEventListener('resize', handleViewportChange);
-      window.removeEventListener('pagehide', destroyOrbLoop);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       if (typeof still.removeEventListener === 'function') still.removeEventListener('change', startLoop);
       else if (typeof still.removeListener === 'function') still.removeListener(startLoop);
+    }
+
+    function handlePageHide(event) {
+      // bfcache / app-switch keeps the document alive, so only pause the loop.
+      if (event?.persisted) {
+        stopLoop();
+        return;
+      }
+      destroyOrbLoop();
+    }
+
+    function handlePageShow(event) {
+      if (orbDestroyed) return;
+      if (event?.persisted || ((cachedWidth || canvas.clientWidth || host.clientWidth) && !still.matches)) {
+        startLoop();
+      }
     }
 
     document.addEventListener('visibilitychange', startLoop);
@@ -520,7 +537,8 @@ if (host) {
       intersectionObserver.observe(host);
     }
     window.addEventListener('resize', handleViewportChange);
-    window.addEventListener('pagehide', destroyOrbLoop);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     if (typeof still.addEventListener === 'function') still.addEventListener('change', startLoop);
     else if (typeof still.addListener === 'function') still.addListener(startLoop);
     const themeObserver = new MutationObserver(startLoop);
