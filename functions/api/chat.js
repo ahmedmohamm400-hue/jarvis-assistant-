@@ -1001,6 +1001,7 @@ function streamChatResponse({ env, waitUntil, request, message, systemPrompt, hi
 
   const stream = new ReadableStream({
     async start(controller) {
+      let doneSent = false;
       const send = (event, payload) => {
         if (cancelled) return;
         controller.enqueue(encoder.encode(encodeSse(event, payload)));
@@ -1025,11 +1026,18 @@ function streamChatResponse({ env, waitUntil, request, message, systemPrompt, hi
           provider: result.provider,
           sources: publicSources
         });
+        doneSent = true;
         const persist = persistChatTurn(env, { message, reply, sources: publicSources });
-        if (typeof waitUntil === "function") waitUntil(persist);
-        else await persist;
+        if (typeof waitUntil === "function") {
+          try {
+            waitUntil(persist);
+          } catch {
+            await persist;
+          }
+        } else await persist;
       } catch (error) {
         if (cancelled || requestSignal?.aborted || error?.cancelled) return;
+        if (doneSent) return;
         const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
         const reply = status === 500
           ? GENERIC_SERVER_ERROR
@@ -1099,7 +1107,9 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
   throw providerError("Chat is not configured yet.", 503);
 }
 
-export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
+export async function onRequestPost(context = {}) {
+  const { request, env = {} } = context;
+  const waitUntil = typeof context?.waitUntil === "function" ? context.waitUntil.bind(context) : null;
   try {
     const origin = request.headers.get("Origin");
     if (!origin) {

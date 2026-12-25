@@ -1,4 +1,4 @@
-import { isAuthLockedOut, isAuthRequired, isLoginPasswordValid, loginLockoutKey, recordAuthAttempt } from '../../lib/auth.js';
+import { isAuthLockedOut, isAuthRequired, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from '../../lib/auth.js';
 import { getRateLimitStatus } from '../../lib/rate-limit.js';
 
 export const TTS_MONTHLY_CHAR_CAP = 900_000;
@@ -97,6 +97,7 @@ export async function onRequestPost({ request, env = {} }) {
   try {
     if (isAuthRequired(env)) {
       const key = await loginLockoutKey(request);
+      await pruneExpiredAuthAttempts(env.JARVIS_DB, key);
       if (await isAuthLockedOut(env.JARVIS_DB, key)) return fail('Too many attempts.', 429);
       const valid = await isLoginPasswordValid(request, env);
       await recordAuthAttempt(env.JARVIS_DB, key, valid);
@@ -111,7 +112,7 @@ export async function onRequestPost({ request, env = {} }) {
     try {
       reserved = await reserveCharacters(env.JARVIS_DB, text.length);
     } catch {
-      return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
+      return fail('Voice is unavailable.', 503);
     }
     if (!reserved) return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
   } catch {

@@ -942,7 +942,6 @@ function applyCloudRateLimitCooldown(response) {
 }
 
 function handleCloudTtsFailure(response) {
-  if (response.status === 503) cloudVoiceOff = true;
   if (response.status === 429) {
     if (response.headers.get('X-TTS-Reason') === 'quota') cloudVoiceOff = true;
     else applyCloudRateLimitCooldown(response);
@@ -1505,13 +1504,19 @@ async function playSpeechChunk(chunk, generation, voice, nextChunk = '') {
   if (cloud) return cloud;
   if (generation !== speechGeneration) return { played: false, error: 'canceled' };
   if (!speechSynthesisAvailable()) return { played: false, error: 'unavailable' };
+  let resolvedVoice = voice;
+  if (!resolvedVoice) {
+    const voices = await loadSpeechVoices();
+    if (generation !== speechGeneration) return { played: false, error: 'canceled' };
+    resolvedVoice = resolveSpeechVoice(voices);
+  }
   cloudVoiceHudActive = false;
-  updateVoiceReadout(voice);
+  updateVoiceReadout(resolvedVoice);
   return new Promise((resolve) => {
     const utterance = new SpeechSynthesisUtterance(chunk);
     activeSpeechUtterance = utterance;
-    if (voice) utterance.voice = voice;
-    utterance.lang = voiceLanguage || voice?.lang || 'en-GB';
+    if (resolvedVoice) utterance.voice = resolvedVoice;
+    utterance.lang = voiceLanguage || resolvedVoice?.lang || 'en-GB';
     utterance.rate = speechRate;
     utterance.pitch = speechPitch;
     attachSpeechBoundaryPulse(utterance, generation);
@@ -1556,16 +1561,13 @@ async function playSpeech(spoken) {
 
   try {
     ensureCloudAudioContext();
-    const voices = speechSynthesisAvailable() ? await loadSpeechVoices() : [];
-    if (generation !== speechGeneration) return false;
-    const voice = resolveSpeechVoice(voices);
-    updateVoiceReadout(voice);
+    updateVoiceReadout();
     const chunks = chunkSpeechText(spoken);
     if (!chunks.length) return false;
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (generation !== speechGeneration) return false;
-      const outcome = await playSpeechChunk(chunks[index], generation, voice, chunks[index + 1] || '');
+      const outcome = await playSpeechChunk(chunks[index], generation, null, chunks[index + 1] || '');
       const played = Boolean(outcome?.played);
       if (!played) {
         if (generation === speechGeneration) {
@@ -1630,13 +1632,7 @@ async function pumpStreamingSpeech() {
       return;
     }
     ensureCloudAudioContext();
-    const voices = speechSynthesisAvailable() ? await loadSpeechVoices() : [];
-    if (generation !== speechGeneration) {
-      speechSentenceQueue.cancel();
-      return;
-    }
-    const voice = resolveSpeechVoice(voices);
-    updateVoiceReadout(voice);
+    updateVoiceReadout();
 
     while (speechSentenceQueue.size) {
       if (generation !== speechGeneration) {
@@ -1650,7 +1646,7 @@ async function pumpStreamingSpeech() {
           speechSentenceQueue.cancel();
           return;
         }
-        const outcome = await playSpeechChunk(chunks[index], generation, voice, nextQueuedCloudChunk(chunks, index));
+        const outcome = await playSpeechChunk(chunks[index], generation, null, nextQueuedCloudChunk(chunks, index));
         if (!outcome?.played) {
           speechSentenceQueue.cancel();
           return;
@@ -1701,6 +1697,9 @@ function enqueueStreamingSpeech(sentence) {
     if (voiceSessionActive) scheduleSpeechInterruptionListener();
   }
   speechSentenceQueue.enqueue(spoken);
+  if (cloudAudioSource && !cloudPrefetch && canPrefetchCloudChunk()) {
+    prefetchCloudChunk(chunkSpeechText(spoken)[0], speechGeneration);
+  }
   void pumpStreamingSpeech();
 }
 
