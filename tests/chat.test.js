@@ -1,6 +1,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { buildSearchQueries, onRequest, onRequestPost } from "../functions/api/chat.js";
+import { buildSearchQueries, isExplicitResearchRequest, isResearchRequest, onRequest, onRequestPost } from "../functions/api/chat.js";
+import { isResearchRequest as clientIsResearchRequest } from "../research-utils.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const originalFetch = globalThis.fetch;
@@ -875,6 +876,105 @@ test("cancelling the SSE body skips D1 persistence and aborts the upstream Groq 
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(upstreamCancelled, true);
   assert.equal(db.messages.length, 0);
+});
+
+test("research detection ignores bare search/today wording and still catches live-info requests", () => {
+  for (const message of ["binary search", "plan my day today", "search the array", "what is a current account"]) {
+    assert.equal(isResearchRequest(message), false, message);
+    assert.equal(clientIsResearchRequest(message), false, message);
+  }
+  for (const message of [
+    "search the web for the latest iPhone",
+    "latest news on Berlin",
+    "what is the current price of gold",
+    "weather in Oldenburg",
+    "Please look up current German tax rules.",
+    "Research this subject"
+  ]) {
+    assert.equal(isResearchRequest(message), true, message);
+    assert.equal(clientIsResearchRequest(message), true, message);
+  }
+  assert.equal(isExplicitResearchRequest("search the web for the latest iPhone"), true);
+  assert.equal(isExplicitResearchRequest("Please look up current German tax rules."), true);
+  assert.equal(isExplicitResearchRequest("latest news on Berlin"), false);
+  assert.equal(isExplicitResearchRequest("weather in Oldenburg"), false);
+});
+
+test("bare search and today wording does not trigger a web search", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search" || url === "https://api.tavily.com/search") {
+      assert.fail(`unexpected search fetch: ${url}`);
+    }
+    return groqSuccess("Binary search splits a sorted list in half.");
+  };
+  for (const message of ["binary search", "plan my day today"]) {
+    const response = await onRequestPost({ request: makeRequest({ message }), env });
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.researched, false);
+    assert.deepEqual(payload.sources, []);
+  }
+  assert.equal(calls.every((url) => url === "https://api.groq.com/openai/v1/chat/completions"), true);
+});
+
+test("live-info wording still triggers web research", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({
+        results: [{ title: "Weather source", url: "https://example.com/weather", excerpts: ["Mild and dry"] }]
+      }), { status: 200 });
+    }
+    return groqSuccess("It is mild in Oldenburg, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "weather in Oldenburg" }),
+    env
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, true);
+  assert.equal(calls[0], "https://eu.parallel.ai/v1/search");
+});
+
+test("implicit research degrades to an LLM answer when web search fails", async () => {
+  let groqBody;
+  globalThis.fetch = async (url, options) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    groqBody = JSON.parse(options.body);
+    return groqSuccess("I could not check live sources, Sir, but gold is a precious metal.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "what is the current price of gold" }),
+    env
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, false);
+  assert.deepEqual(payload.sources, []);
+  assert.match(payload.reply, /could not check live sources/);
+  assert.match(groqBody.messages[0].content, /Live web search was unavailable/);
+  assert.match(groqBody.messages.at(-1).content, /brief caveat that live sources could not be checked/);
+});
+
+test("explicit web lookup still reports search unavailability", async () => {
+  globalThis.fetch = async (url) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "search the web for the latest iPhone" }),
+    env
+  });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).reply, /temporarily busy|could not complete|not configured/i);
 });
 
 test("aborting the chat request signal skips streamed D1 persistence", async () => {

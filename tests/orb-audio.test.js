@@ -10,6 +10,7 @@ import {
   prefersReducedMotion,
   pulseSpeechBoundaryLevel,
   shouldEnableAudioReactiveMotion,
+  shouldHoldSpeechReactiveMode,
   smoothAudioLevel,
   speechBoundaryPulseStrength,
   webAudioMonitorAvailable
@@ -100,6 +101,42 @@ test("orb keeps the procedural waveform when live audio is absent", () => {
   assert.match(orb, /if \(still\.matches\) wave = 0\.45;/);
   assert.match(orb, /liveAudioEnergy/);
   assert.match(orb, /resetAudioReactive/);
+});
+
+test("speech-boundary latch keeps reactive mode through pauses longer than 520ms", () => {
+  assert.equal(shouldHoldSpeechReactiveMode({
+    liveAudio: true,
+    speechBoundaryLatched: false,
+    elapsedMs: 200,
+    holdMs: 520,
+    audioSmoothed: 0.2,
+    speechPulse: 0.1
+  }), true);
+  assert.equal(shouldHoldSpeechReactiveMode({
+    liveAudio: true,
+    speechBoundaryLatched: false,
+    elapsedMs: 521,
+    holdMs: 520,
+    audioSmoothed: 0,
+    speechPulse: 0
+  }), false);
+  assert.equal(shouldHoldSpeechReactiveMode({
+    liveAudio: true,
+    speechBoundaryLatched: true,
+    elapsedMs: 1_200,
+    holdMs: 520,
+    audioSmoothed: 0,
+    speechPulse: 0
+  }), true);
+  assert.equal(shouldHoldSpeechReactiveMode({
+    liveAudio: false,
+    speechBoundaryLatched: false,
+    elapsedMs: 10
+  }), false);
+  assert.match(orb, /speechBoundaryLatched = true/);
+  assert.match(orb, /shouldHoldSpeechReactiveMode/);
+  assert.match(orb, /speechBoundaryLatched && mode === 'speaking'/);
+  assert.match(orb, /speechBoundaryLatched = false/);
 });
 
 test("voice playback wires onboundary pulses and resets them when speech ends", () => {

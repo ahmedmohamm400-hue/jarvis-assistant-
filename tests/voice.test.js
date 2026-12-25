@@ -4,6 +4,7 @@ import {
   chunkSpeechText,
   cleanSpeechText,
   createSpeechSentenceQueue,
+  createStreamingSentenceExtractor,
   extractCompletedSentences,
   getSpeechTranscript,
   isStopSpeechCommand,
@@ -347,6 +348,57 @@ test("flushes a trailing streamed sentence that never received a final boundary"
   assert.equal(pending.remainder, "One moment, Sir");
   const flushed = extractCompletedSentences("One moment, Sir", { flush: true });
   assert.deepEqual(flushed.sentences, ["One moment, Sir"]);
+});
+
+function collectStreamedSpeech(chunks, { flush = true } = {}) {
+  const extractor = createStreamingSentenceExtractor();
+  const spoken = [];
+  for (const chunk of chunks) spoken.push(...extractor.push(chunk).sentences);
+  if (flush) spoken.push(...extractor.push("", { flush: true }).sentences);
+  return spoken;
+}
+
+test("streamed TTS omits fenced code blocks while keeping surrounding speech", () => {
+  const spoken = collectStreamedSpeech([
+    "Here is an example, Sir.\n```js\nconst secret = 'do-not-speak';\nconsole.log(secret);\n```\nThat is the snippet."
+  ]);
+  assert.deepEqual(spoken, ["Here is an example, Sir.", "That is the snippet."]);
+  assert.equal(spoken.join(" ").includes("secret"), false);
+  assert.equal(spoken.join(" ").includes("console.log"), false);
+  assert.equal(spoken.join(" ").includes("```"), false);
+});
+
+test("streamed TTS handles fences split across chunk boundaries and language tags", () => {
+  const spoken = collectStreamedSpeech([
+    "Please review this, Sir.\n``",
+    "`js\nconst answer = 42;\n",
+    "console.log(answer);\n``",
+    "`\nReady when you are."
+  ]);
+  assert.deepEqual(spoken, ["Please review this, Sir.", "Ready when you are."]);
+  assert.equal(spoken.join(" ").includes("answer"), false);
+  assert.equal(spoken.join(" ").includes("42"), false);
+});
+
+test("streamed TTS holds a trailing incomplete fence instead of speaking backticks", () => {
+  const extractor = createStreamingSentenceExtractor();
+  const first = extractor.push("Standing by, Sir.\n``");
+  assert.deepEqual(first.sentences, ["Standing by, Sir."]);
+  const second = extractor.push("`python\nprint('hidden')\n```\nAll done.");
+  const flushed = extractor.push("", { flush: true });
+  assert.deepEqual([...second.sentences, ...flushed.sentences], ["All done."]);
+});
+
+test("streamed TTS drops an unclosed fenced block on flush", () => {
+  const spoken = collectStreamedSpeech([
+    "I will not read this aloud.\n```\nstill inside the fence.\nAnd another line."
+  ]);
+  assert.deepEqual(spoken, ["I will not read this aloud."]);
+});
+
+test("streamed TTS still extracts ordinary sentences when no fence is present", () => {
+  const spoken = collectStreamedSpeech(["Good evening, Sir. ", "All systems are ready."]);
+  assert.deepEqual(spoken, ["Good evening, Sir.", "All systems are ready."]);
 });
 
 test("barge-in cancels the pending speech sentence queue", () => {

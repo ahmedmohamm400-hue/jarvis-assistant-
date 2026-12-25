@@ -5,7 +5,7 @@ import {
   clampSpeechRate,
   cleanSpeechText,
   createSpeechSentenceQueue,
-  extractCompletedSentences,
+  createStreamingSentenceExtractor,
   getSpeechTranscript,
   isStopSpeechCommand,
   JARVIS_SPEECH_PITCH,
@@ -53,6 +53,7 @@ import {
   restoreBackupValues
 } from './backup-utils.js';
 import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js';
+import { isResearchRequest } from './research-utils.js';
 import {
   createMicAudioMonitor,
   prefersReducedMotion,
@@ -194,6 +195,7 @@ let streamingSpeechStarted = false;
 let streamingSpeechPump = false;
 let streamingSpeechWaiters = [];
 const speechSentenceQueue = createSpeechSentenceQueue();
+const streamingSentenceExtractor = createStreamingSentenceExtractor();
 let streamedReplyText = '';
 let reminderTimer = null;
 let assistantModeTimer = null;
@@ -306,10 +308,6 @@ function handleReducedMotionChange() {
     return;
   }
   if (voiceSessionActive && recognition) void startListeningAudioMonitor();
-}
-
-function isResearchRequest(message) {
-  return /\b(research|look\s*up|search|find\s+(?:out|sources|information)|latest|current\s+(?:news|price|version|information)|compare\s+(?:sources|studies|products)|what\s+happened\s+today)\b/i.test(message);
 }
 
 const currency = new Intl.NumberFormat('en-DE', {
@@ -1152,6 +1150,7 @@ function cancelSpeechPlayback() {
   streamingSpeechStarted = false;
   streamingSpeechPump = false;
   speechSentenceQueue.cancel();
+  streamingSentenceExtractor.reset();
   notifyStreamingSpeechWaiters();
   stopSpeechInterruptionListener();
   resetSpeechBoundaryPulse();
@@ -1373,7 +1372,7 @@ async function pumpStreamingSpeech() {
       stopSpeechInterruptionListener();
       updateVoiceButton();
       setChatBusy(chatPending);
-      if (!chatPending) setAssistantMode('idle');
+      setAssistantMode('idle');
     }
   }
 }
@@ -1393,8 +1392,25 @@ function enqueueStreamingSpeech(sentence) {
   void pumpStreamingSpeech();
 }
 
+function streamingSpeechIsIdle() {
+  return !streamingSpeechPump && speechSentenceQueue.size === 0;
+}
+
+function releaseIdleStreamingSpeech() {
+  if (!streamingSpeechIsIdle()) return;
+  if (!streamingSpeechStarted) {
+    if (!speechOutputActive) stopSpeechInterruptionListener();
+    return;
+  }
+  speechOutputActive = false;
+  streamingSpeechStarted = false;
+  stopSpeechInterruptionListener();
+  updateVoiceButton();
+  setAssistantMode('idle');
+}
+
 function consumeStreamingSpeech(buffer, flush = false) {
-  const extracted = extractCompletedSentences(buffer, { flush });
+  const extracted = streamingSentenceExtractor.push(buffer, { flush });
   extracted.sentences.forEach((sentence) => enqueueStreamingSpeech(sentence));
   return extracted.remainder;
 }
@@ -1522,10 +1538,10 @@ async function talk(message) {
       chatStreamActive = true;
       streamedReplyText = '';
       speechSentenceQueue.reset();
+      streamingSentenceExtractor.reset();
       streamingSpeechStarted = false;
       setChatBusy(true);
       if (voiceSessionActive) scheduleSpeechInterruptionListener();
-      let sentenceBuffer = '';
       let sawFirstToken = false;
       const donePayload = await readChatSse(response, (token) => {
         if (turn !== chatTurnGeneration) return;
@@ -1537,12 +1553,11 @@ async function talk(message) {
           }
         }
         streamedReplyText += token;
-        sentenceBuffer += token;
         renderStreamingResponse(streamedReplyText);
-        sentenceBuffer = consumeStreamingSpeech(sentenceBuffer);
+        consumeStreamingSpeech(token);
       });
       if (turn !== chatTurnGeneration) return;
-      consumeStreamingSpeech(sentenceBuffer, true);
+      consumeStreamingSpeech('', true);
       data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
     }
 
@@ -1563,10 +1578,12 @@ async function talk(message) {
       setStreamingCursor(false);
       renderResponse(finalReply, data.sources);
       chatStreamActive = false;
+      if (turn === chatTurnGeneration) releaseIdleStreamingSpeech();
       if (speakReplies && streamingSpeechStarted) {
         if (voiceSessionActive) await finishStreamingSpeech();
         else void finishStreamingSpeech();
         if (turn !== chatTurnGeneration) return;
+        if (turn === chatTurnGeneration) releaseIdleStreamingSpeech();
       } else if (!speakReplies) {
         setAssistantMode('responding');
         returnToIdle(1_100);
@@ -1599,6 +1616,7 @@ async function talk(message) {
       chatStreamActive = false;
       setStreamingCursor(false);
       setChatBusy(false);
+      releaseIdleStreamingSpeech();
     }
   }
 }

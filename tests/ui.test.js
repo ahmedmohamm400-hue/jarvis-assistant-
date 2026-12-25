@@ -161,6 +161,9 @@ test("talk ignores stale turns and streamed speech waiters resolve on early pump
   const pump = js.slice(js.indexOf("async function pumpStreamingSpeech("), js.indexOf("function enqueueStreamingSpeech("));
   assert.match(talk, /if \(turn !== chatTurnGeneration\) return;/);
   assert.match(talk, /catch \(error\) \{\s+if \(turn !== chatTurnGeneration\) return;\s+chatStreamActive = false;/);
+  assert.match(talk, /chatStreamActive = false;\s+if \(turn === chatTurnGeneration\) releaseIdleStreamingSpeech\(\);/);
+  assert.match(js, /function releaseIdleStreamingSpeech\(\)/);
+  assert.match(js, /createStreamingSentenceExtractor/);
   assert.match(pump, /speechSentenceQueue\.cancel\(\)/);
   assert.match(pump, /finally \{[\s\S]*notifyStreamingSpeechWaiters\(\)/);
 });
