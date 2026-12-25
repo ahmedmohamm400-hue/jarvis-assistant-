@@ -1065,8 +1065,7 @@ async function syncChatAccessFromHealth() {
   }
   if (loginForm) loginForm.hidden = true;
   setLoginStatus('Chat is ready. Loading saved conversation history…');
-  await restoreSavedConversation();
-  await restoreSavedMemories();
+  await Promise.all([restoreSavedConversation(), restoreSavedMemories()]);
 }
 
 function setLoginStatus(message) {
@@ -1078,6 +1077,7 @@ function respond(message, options = {}) {
   if (!text) return Promise.resolve(false);
 
   lastReply = text;
+  streamedReplyText = '';
   renderResponse(text, options.sources);
   if (speakReplies && options.speak !== false) return speak(text);
   if (!options.preserveMode) {
@@ -1170,6 +1170,7 @@ function cancelSpeechPlayback() {
   speechActivityGeneration += 1;
   speechOutputActive = false;
   streamingSpeechStarted = false;
+  streamedReplyText = '';
   streamingSpeechPump = false;
   speechSentenceQueue.cancel();
   streamingSentenceExtractor.reset();
@@ -1597,11 +1598,13 @@ async function talk(message) {
     renderConversationLog(savedConversation);
     if (mediaType === 'text/event-stream') {
       lastReply = finalReply;
+      streamedReplyText = '';
       setStreamingCursor(false);
       renderResponse(finalReply, data.sources);
       chatStreamActive = false;
+      const alreadySpokeStream = streamingSpeechStarted;
       if (turn === chatTurnGeneration) releaseIdleStreamingSpeech();
-      if (speakReplies && streamingSpeechStarted) {
+      if (speakReplies && alreadySpokeStream) {
         if (voiceSessionActive) await finishStreamingSpeech();
         else void finishStreamingSpeech();
         if (turn !== chatTurnGeneration) return;

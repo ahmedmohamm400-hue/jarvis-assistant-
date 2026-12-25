@@ -1,5 +1,6 @@
 import { isAuthLockedOut, isAuthRequired, isLoginPasswordValid, loginLockoutKey, pruneExpiredAuthAttempts, recordAuthAttempt } from "../../lib/auth.js";
 import { saveChatTurn } from "../../lib/conversation-store.js";
+import { listMemories } from "../../lib/memory-store.js";
 import { getRateLimitStatus } from "../../lib/rate-limit.js";
 import { isExplicitResearchRequest, isResearchRequest } from "../../research-utils.js";
 
@@ -167,7 +168,7 @@ async function fetchJson(url, options, timeoutMs, timeoutMessage, signal) {
   }
 }
 
-async function searchParallel(message, env, timeoutMs) {
+async function searchParallel(message, env, timeoutMs, signal) {
   const { response, data } = await fetchJson("https://eu.parallel.ai/v1/search", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": env.PARALLEL_API_KEY },
@@ -177,7 +178,7 @@ async function searchParallel(message, env, timeoutMs) {
       mode: "fast",
       advanced_settings: { max_results: 6, excerpt_settings: { max_chars_per_result: 1_600 } }
     })
-  }, timeoutMs, "Web research timed out. Please try again.");
+  }, timeoutMs, "Web research timed out. Please try again.", signal);
   if (!response.ok) {
     const error = new Error(response.status === 429
       ? "The web research service is temporarily busy. Please try again shortly."
@@ -197,7 +198,7 @@ async function searchParallel(message, env, timeoutMs) {
   return results;
 }
 
-async function searchTavily(message, env, timeoutMs) {
+async function searchTavily(message, env, timeoutMs, signal) {
   const { response, data } = await fetchJson("https://api.tavily.com/search", {
     method: "POST",
     headers: {
@@ -210,7 +211,7 @@ async function searchTavily(message, env, timeoutMs) {
       max_results: 6,
       include_answer: false
     })
-  }, timeoutMs, "Web research timed out. Please try again.");
+  }, timeoutMs, "Web research timed out. Please try again.", signal);
   if (!response.ok) {
     const error = new Error(response.status === 429
       ? "The web research service is temporarily busy. Please try again shortly."
@@ -227,22 +228,28 @@ async function searchTavily(message, env, timeoutMs) {
   return results;
 }
 
-async function searchWeb(message, env) {
+async function searchWeb(message, env, signal) {
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   let lastError = null;
 
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (env.PARALLEL_API_KEY) {
     try {
-      return await searchParallel(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS));
+      return await searchParallel(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS), signal);
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
 
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (env.TAVILY_API_KEY) {
     try {
-      return await searchTavily(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS));
+      return await searchTavily(message, env, providerTimeoutMs(deadline, SEARCH_PROVIDER_TIMEOUT_MS), signal);
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
@@ -295,7 +302,7 @@ function providerError(message, statusCode = 502) {
   return error;
 }
 
-async function completeWithGroq({ env, messages, message, researching, timeoutMs }) {
+async function completeWithGroq({ env, messages, message, researching, timeoutMs, signal }) {
   const { response, data } = await fetchJson("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Authorization": `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
@@ -305,7 +312,7 @@ async function completeWithGroq({ env, messages, message, researching, timeoutMs
       reasoning_effort: needsDeepReasoning(message, researching) ? "high" : "medium",
       messages
     })
-  }, timeoutMs, "The AI service took too long to respond. Please try again.");
+  }, timeoutMs, "The AI service took too long to respond. Please try again.", signal);
   if (!response.ok) {
     throw providerError(response.status === 429
       ? "J.A.R.V.I.S. is temporarily busy. Please try again shortly."
@@ -332,7 +339,11 @@ function geminiContents(history, userContent) {
 function geminiReply(data) {
   const parts = data?.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return "";
-  return parts.map((part) => typeof part?.text === "string" ? part.text : "").join("").trim();
+  return parts
+    .filter((part) => part?.thought !== true)
+    .map((part) => typeof part?.text === "string" ? part.text : "")
+    .join("")
+    .trim();
 }
 
 function geminiRequestBody(systemPrompt, history, userContent) {
@@ -894,9 +905,10 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
   if (env.GROQ_API_KEY) {
     try {
       return await completeWithGroq({
-        env, messages, message, researching, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+        env, messages, message, researching, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS), signal
       });
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
@@ -999,10 +1011,22 @@ export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
     const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
     if (!message) return json({ reply: "Please enter a message." }, 400);
 
-    const memories = Array.isArray(body.memories)
+    let memories = Array.isArray(body.memories)
       ? body.memories.filter((item) => typeof item === "string").slice(-MAX_MEMORY_ITEMS)
           .map((item) => item.trim().slice(0, 250)).filter(Boolean)
       : [];
+    if (!memories.length && env.JARVIS_DB) {
+      try {
+        const saved = await listMemories(env.JARVIS_DB, MAX_MEMORY_ITEMS);
+        memories = (Array.isArray(saved) ? saved : [])
+          .map((item) => typeof item?.text === "string" ? item.text : "")
+          .map((item) => item.trim().slice(0, 250))
+          .filter(Boolean)
+          .slice(-MAX_MEMORY_ITEMS);
+      } catch {
+        memories = [];
+      }
+    }
     const history = cleanHistory(body.history);
     const explicitResearch = isExplicitResearchRequest(message);
     let researching = isResearchRequest(message);
@@ -1010,8 +1034,11 @@ export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
     let searchUnavailable = false;
     if (researching) {
       try {
-        sources = await searchWeb(message, env);
+        sources = await searchWeb(message, env, request.signal);
       } catch (error) {
+        if (error?.cancelled || request.signal?.aborted) {
+          throw error?.cancelled ? error : cancelledStreamError();
+        }
         if (explicitResearch) throw error;
         researching = false;
         searchUnavailable = true;

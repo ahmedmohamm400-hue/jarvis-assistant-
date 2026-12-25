@@ -90,7 +90,17 @@ test("canvas orb hides leftover plasma and draws a JARVIS HUD", () => {
   assert.match(orb, /document\.hidden/);
   assert.match(orb, /const ease = still\.matches \? 1 : Math\.min\(1, dt \* 5\)/);
   assert.match(orb, /attributeFilter: \['data-mode'\]/);
-  assert.match(orb, /window\.addEventListener\('resize', startLoop\)/);
+  assert.match(orb, /window\.addEventListener\('resize', handleViewportChange\)/);
+  assert.match(orb, /new ResizeObserver\(handleViewportChange\)/);
+  assert.match(orb, /function syncCanvasMetrics\(/);
+  assert.match(orb, /cachedWidth/);
+  assert.match(orb, /cachedHeight/);
+  assert.match(orb, /cachedDpr/);
+  assert.doesNotMatch(orb, /const size = canvas\.clientWidth/);
+  assert.match(orb, /PARTICLE_BUCKETS = 6/);
+  assert.match(orb, /particleBuckets/);
+  assert.match(orb, /majorAlpha/);
+  assert.match(orb, /minorAlpha/);
   assert.match(orb, /currentModeState\(\)/);
 });
 

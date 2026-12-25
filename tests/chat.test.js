@@ -142,6 +142,50 @@ test("rejects empty messages and fails closed without an AI provider", async () 
   assert.equal(response.status, 503);
 });
 
+test("loads D1 memories when the client sends an empty memories array", async () => {
+  const db = createDb();
+  db.memories.push({
+    id: "mem-cold",
+    owner_id: "primary",
+    category: "preference",
+    content: "Prefers tea in the morning",
+    canonical_hash: "cold-load-hash",
+    metadata_json: "{}",
+    pinned: 1,
+    created_at: "2026-01-01 00:00:00",
+    updated_at: "2026-01-01 00:00:00",
+    deleted_at: null,
+    rowid: 1
+  });
+  let sent;
+  globalThis.fetch = async (_url, options) => {
+    sent = JSON.parse(options.body);
+    return groqSuccess();
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", memories: [] }),
+    env: { ...env, JARVIS_DB: db }
+  });
+  assert.equal(response.status, 200);
+  assert.match(sent.messages[0].content, /Prefers tea in the morning/);
+});
+
+test("keeps chatting when the D1 memory fallback fails", async () => {
+  let sent;
+  globalThis.fetch = async (_url, options) => {
+    sent = JSON.parse(options.body);
+    return groqSuccess("Still online, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_DB: createDb({ failMemoryWrites: true }) }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.reply, "Still online, Sir.");
+  assert.match(sent.messages[0].content, /\[\]/);
+});
+
 test("sends bounded conversation context and returns the assistant reply", async () => {
   let sent;
   globalThis.fetch = async (url, options) => {
@@ -192,6 +236,35 @@ test("uses high reasoning for complex requests and bounds total history context"
   const historyMessages = sent.messages.slice(1, -1);
   assert.ok(historyMessages.reduce((size, item) => size + item.content.length, 0) <= 6_000);
   assert.equal((await response.json()).usage.totalTokens, 120);
+});
+
+test("non-streaming Gemini replies omit thought parts", async () => {
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
+    }
+    assert.equal(requestHostname(url), "generativelanguage.googleapis.com");
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [
+            { thought: true, text: "I should not leak this internal plan." },
+            { text: "Visible Gemini reply, Sir." }
+          ]
+        }
+      }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 }
+    }), { status: 200 });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.provider, "gemini");
+  assert.equal(payload.reply, "Visible Gemini reply, Sir.");
+  assert.equal(payload.reply.includes("internal plan"), false);
 });
 
 test("falls through from Groq to Gemini when Groq is rate-limited", async () => {
@@ -1130,6 +1203,129 @@ async function waitFor(predicate, timeoutMs = 1_000) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("aborting request.signal cancels in-flight non-streaming Groq and skips D1 persistence", async () => {
+  const db = createDb();
+  const abort = new AbortController();
+  let groqStarted = false;
+  let groqAborted = false;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(requestHostname(url), "api.groq.com");
+    groqStarted = true;
+    return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => {
+        groqAborted = true;
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    });
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Hello" }),
+    signal: abort.signal
+  });
+  const pending = onRequestPost({
+    request,
+    env: { ...env, JARVIS_DB: db, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  await waitFor(() => groqStarted);
+  abort.abort();
+  const response = await pending;
+  assert.equal(groqAborted, true);
+  assert.equal(response.status, 499);
+  assert.equal(db.messages.length, 0);
+});
+
+test("aborting request.signal cancels in-flight Parallel research without falling through", async () => {
+  const abort = new AbortController();
+  let parallelStarted = false;
+  let parallelAborted = false;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      parallelStarted = true;
+      return new Promise((_, reject) => {
+        options.signal.addEventListener("abort", () => {
+          parallelAborted = true;
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Research this subject" }),
+    signal: abort.signal
+  });
+  const pending = onRequestPost({
+    request,
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  await waitFor(() => parallelStarted);
+  abort.abort();
+  const response = await pending;
+  assert.equal(parallelAborted, true);
+  assert.equal(response.status, 499);
+  assert.deepEqual(calls, ["https://eu.parallel.ai/v1/search"]);
+});
+
+test("aborting request.signal cancels in-flight Tavily research", async () => {
+  const abort = new AbortController();
+  let tavilyStarted = false;
+  let tavilyAborted = false;
+  globalThis.fetch = async (url, options) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      tavilyStarted = true;
+      return new Promise((_, reject) => {
+        options.signal.addEventListener("abort", () => {
+          tavilyAborted = true;
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Research this subject" }),
+    signal: abort.signal
+  });
+  const pending = onRequestPost({
+    request,
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  await waitFor(() => tavilyStarted);
+  abort.abort();
+  const response = await pending;
+  assert.equal(tavilyAborted, true);
+  assert.equal(response.status, 499);
+});
 
 test("aborting request.signal cancels in-flight Gemini fallback and skips D1 persistence", async () => {
   const db = createDb();

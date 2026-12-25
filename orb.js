@@ -120,6 +120,11 @@ if (host) {
     let spin = 0;
     let last = performance.now();
     let frame = 0;
+    let cachedWidth = 0;
+    let cachedHeight = 0;
+    let cachedDpr = 1;
+    const PARTICLE_BUCKETS = 6;
+    const particleBuckets = Array.from({ length: PARTICLE_BUCKETS }, () => []);
 
     function isLightTheme() {
       return document.documentElement.dataset.theme === 'light';
@@ -156,18 +161,33 @@ if (host) {
     function drawHudTicks(mid, radius, rgb, light) {
       const ticks = 48;
       ctx.lineWidth = Math.max(1, canvas.width * 0.004);
-      for (let i = 0; i < ticks; i += 1) {
+      const majorAlpha = light ? 0.72 : 0.7;
+      const minorAlpha = light ? 0.72 : 0.32;
+      ctx.strokeStyle = `rgba(${rgb},${majorAlpha})`;
+      ctx.beginPath();
+      for (let i = 0; i < ticks; i += 4) {
         const angle = (i / ticks) * Math.PI * 2 + spin * 0.15;
         const heading = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
         if (heading > Math.PI * 0.38 && heading < Math.PI * 0.62) continue;
         const outer = radius * 1.72;
-        const inner = outer - (i % 4 === 0 ? radius * 0.16 : radius * 0.08);
-        ctx.strokeStyle = `rgba(${rgb},${light ? 0.72 : i % 4 === 0 ? 0.7 : 0.32})`;
-        ctx.beginPath();
+        const inner = outer - radius * 0.16;
         ctx.moveTo(mid + Math.cos(angle) * inner, mid + Math.sin(angle) * inner);
         ctx.lineTo(mid + Math.cos(angle) * outer, mid + Math.sin(angle) * outer);
-        ctx.stroke();
       }
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(${rgb},${minorAlpha})`;
+      ctx.beginPath();
+      for (let i = 0; i < ticks; i += 1) {
+        if (i % 4 === 0) continue;
+        const angle = (i / ticks) * Math.PI * 2 + spin * 0.15;
+        const heading = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        if (heading > Math.PI * 0.38 && heading < Math.PI * 0.62) continue;
+        const outer = radius * 1.72;
+        const inner = outer - radius * 0.08;
+        ctx.moveTo(mid + Math.cos(angle) * inner, mid + Math.sin(angle) * inner);
+        ctx.lineTo(mid + Math.cos(angle) * outer, mid + Math.sin(angle) * outer);
+      }
+      ctx.stroke();
     }
 
     function drawSegmentedRings(mid, radius, rgb, light, energy) {
@@ -300,12 +320,20 @@ if (host) {
       }
     }
 
+    function syncCanvasMetrics() {
+      cachedWidth = canvas.clientWidth || host.clientWidth || 0;
+      cachedHeight = canvas.clientHeight || cachedWidth;
+      cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pixelSize = Math.round(cachedWidth * cachedDpr);
+      if (pixelSize && (canvas.width !== pixelSize || canvas.height !== pixelSize)) {
+        canvas.width = canvas.height = pixelSize;
+      }
+    }
+
     function draw(now) {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const size = canvas.clientWidth;
-      const scale = Math.min(window.devicePixelRatio || 1, 2);
-      if (size && canvas.width !== Math.round(size * scale)) canvas.width = canvas.height = Math.round(size * scale);
+      if (!cachedWidth) syncCanvasMetrics();
       const light = isLightTheme();
       const modes = light ? LIGHT_MODES : DARK_MODES;
       const [target, targetSpeed, targetPulse] = modes[host.dataset.mode] || modes.idle;
@@ -365,15 +393,33 @@ if (host) {
 
       const cos = Math.cos(spin);
       const sin = Math.sin(spin);
+      for (let bucket = 0; bucket < PARTICLE_BUCKETS; bucket += 1) particleBuckets[bucket].length = 0;
       for (let i = 0; i < COUNT; i += 1) {
         const [x, y, z] = dots[i];
         const wave = 1 + pulse * (1.3 + energy * 0.9) * Math.sin(y * 7 + t * 5) * Math.cos(x * 5 - t * 3);
         const px = x * cos + z * sin;
         const pz = z * cos - x * sin;
         const depth = (pz + 1) / 2;
+        const bucket = Math.min(PARTICLE_BUCKETS - 1, Math.floor(depth * PARTICLE_BUCKETS));
+        particleBuckets[bucket].push(
+          mid + px * radius * wave,
+          mid + y * radius * wave,
+          canvas.width * (0.002 + depth * 0.004)
+        );
+      }
+      for (let bucket = 0; bucket < PARTICLE_BUCKETS; bucket += 1) {
+        const particles = particleBuckets[bucket];
+        if (!particles.length) continue;
+        const depth = (bucket + 0.5) / PARTICLE_BUCKETS;
         ctx.fillStyle = `rgba(${rgb},${light ? 0.28 + depth * 0.7 : 0.15 + depth * 0.75})`;
         ctx.beginPath();
-        ctx.arc(mid + px * radius * wave, mid + y * radius * wave, canvas.width * (0.002 + depth * 0.004), 0, Math.PI * 2);
+        for (let i = 0; i < particles.length; i += 3) {
+          const px = particles[i];
+          const py = particles[i + 1];
+          const pr = particles[i + 2];
+          ctx.moveTo(px + pr, py);
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
 
@@ -423,14 +469,25 @@ if (host) {
       frame = window.requestAnimationFrame(loop);
     }
 
+    function handleViewportChange() {
+      syncCanvasMetrics();
+      startLoop();
+    }
+
     document.addEventListener('visibilitychange', startLoop);
-    window.addEventListener('resize', startLoop);
+    if (typeof ResizeObserver === 'function') {
+      const resizeObserver = new ResizeObserver(handleViewportChange);
+      resizeObserver.observe(host);
+      resizeObserver.observe(canvas);
+    }
+    window.addEventListener('resize', handleViewportChange);
     if (typeof still.addEventListener === 'function') still.addEventListener('change', startLoop);
     else if (typeof still.addListener === 'function') still.addListener(startLoop);
     const themeObserver = new MutationObserver(startLoop);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     const modeObserver = new MutationObserver(startLoop);
     modeObserver.observe(host, { attributes: true, attributeFilter: ['data-mode'] });
+    syncCanvasMetrics();
     startLoop();
   }
 }

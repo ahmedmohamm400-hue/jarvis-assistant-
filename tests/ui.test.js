@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
@@ -161,11 +162,60 @@ test("talk ignores stale turns and streamed speech waiters resolve on early pump
   const pump = js.slice(js.indexOf("async function pumpStreamingSpeech("), js.indexOf("function enqueueStreamingSpeech("));
   assert.match(talk, /if \(turn !== chatTurnGeneration\) return;/);
   assert.match(talk, /catch \(error\) \{\s+if \(turn !== chatTurnGeneration\) return;\s+chatStreamActive = false;/);
-  assert.match(talk, /chatStreamActive = false;\s+if \(turn === chatTurnGeneration\) releaseIdleStreamingSpeech\(\);/);
+  assert.match(talk, /chatStreamActive = false;\s+const alreadySpokeStream = streamingSpeechStarted;\s+if \(turn === chatTurnGeneration\) releaseIdleStreamingSpeech\(\);/);
+  assert.match(talk, /if \(speakReplies && alreadySpokeStream\)/);
   assert.match(js, /function releaseIdleStreamingSpeech\(\)/);
+  assert.match(js, /function respond\(message, options = \{\}\) \{[\s\S]*streamedReplyText = '';/);
+  assert.match(js, /function cancelSpeechPlayback\(\) \{[\s\S]*streamedReplyText = '';/);
+  assert.match(talk, /lastReply = finalReply;\s+streamedReplyText = '';/);
   assert.match(js, /createStreamingSentenceExtractor/);
   assert.match(pump, /speechSentenceQueue\.cancel\(\)/);
   assert.match(pump, /finally \{[\s\S]*notifyStreamingSpeechWaiters\(\)/);
+});
+
+test("short streamed replies that finish TTS before SSE done are not spoken twice", async () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  const start = talk.indexOf("    if (mediaType === 'text/event-stream') {\n      lastReply = finalReply;");
+  const end = talk.indexOf("    } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });\n    else respond(finalReply, { sources: data.sources });");
+  assert.ok(start >= 0 && end > start, "stream completion branch must stay in talk()");
+  const snippet = talk.slice(start, end + 5);
+  const speakCalls = [];
+  const context = {
+    mediaType: "text/event-stream",
+    lastReply: "",
+    finalReply: "Ready, Sir.",
+    streamedReplyText: "Ready, Sir.",
+    setStreamingCursor() {},
+    renderResponse() {},
+    data: { sources: [] },
+    chatStreamActive: true,
+    streamingSpeechStarted: true,
+    turn: 1,
+    chatTurnGeneration: 1,
+    speakReplies: true,
+    voiceSessionActive: false,
+    setAssistantMode() {},
+    returnToIdle() {},
+    async finishStreamingSpeech() { return true; },
+    releaseIdleStreamingSpeech() {
+      context.streamingSpeechStarted = false;
+    },
+    respond(message) {
+      context.window.speechSynthesis.speak({ text: message });
+    },
+    window: {
+      speechSynthesis: {
+        speak(utterance) {
+          speakCalls.push(utterance);
+        }
+      }
+    }
+  };
+  speakCalls.push({ text: "Ready, Sir." });
+  await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
+  assert.equal(speakCalls.length, 1, "speechSynthesis.speak must not run again after streamed TTS already spoke");
+  assert.equal(context.streamedReplyText, "");
 });
 
 test("streaming HUD shows a responding cursor and keeps the message field available", () => {
@@ -266,7 +316,7 @@ test("memory vault boot waits for health before restoring and does not race a se
   assert.match(js, /let chatAuthRequired = null/);
   assert.match(js, /return Boolean\(loginPassword\) \|\| chatAuthRequired === false/);
   const health = js.slice(js.indexOf("async function syncChatAccessFromHealth("), js.indexOf("function setLoginStatus("));
-  assert.match(health, /await restoreSavedMemories\(\)/);
+  assert.match(health, /await Promise\.all\(\[restoreSavedConversation\(\), restoreSavedMemories\(\)\]\)/);
   const login = js.slice(js.indexOf("bind\('login-form', 'submit'"), js.indexOf("bind\('chat-form', 'submit'"));
   assert.match(login, /void restoreSavedMemories\(\)/);
   const boot = js.slice(js.lastIndexOf("applyLocalConversationFallback();"));
@@ -307,7 +357,7 @@ test("orb animation respects reduced-motion preferences", () => {
   assert.match(orb, /document\.hidden/);
   assert.match(orb, /visibilitychange/);
   assert.match(orb, /const ease = still\.matches \? 1 : Math\.min\(1, dt \* 5\)/);
-  assert.match(orb, /window\.addEventListener\('resize', startLoop\)/);
+  assert.match(orb, /window\.addEventListener\('resize', handleViewportChange\)/);
 });
 
 test("backup restore clears existing keys and checks every storage write", () => {
