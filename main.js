@@ -335,6 +335,63 @@ function formatMoney(value) {
   return currency.format(Number.isFinite(amount) ? amount : 0);
 }
 
+const WORKSPACE_CONTEXT_MAX_CHARS = 800;
+
+function sanitizeWorkspaceSnippet(value, maxLength = 80) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/```+/g, "'")
+    .replace(/<<<+/g, ' ')
+    .replace(/>>>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function buildWorkspaceContext() {
+  const openTasks = state.tasks
+    .filter((task) => !task.done)
+    .slice(-5)
+    .reverse()
+    .map((task) => sanitizeWorkspaceSnippet(task.text, 60))
+    .filter(Boolean);
+  const upcomingReminders = state.reminders
+    .filter((reminder) => !reminder.sent)
+    .slice()
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .slice(0, 4)
+    .map((reminder) => {
+      const when = Number.isFinite(Date.parse(reminder.at))
+        ? new Date(reminder.at).toISOString().slice(0, 16).replace('T', ' ')
+        : '';
+      const text = sanitizeWorkspaceSnippet(reminder.text, 50);
+      return text ? `${when} ${text}`.trim() : '';
+    })
+    .filter(Boolean);
+  const activeGoals = (Array.isArray(extended?.goals) ? extended.goals : [])
+    .filter((goal) => (Number(goal.progress) || 0) < 100)
+    .slice(0, 4)
+    .map((goal) => {
+      const title = sanitizeWorkspaceSnippet(goal.title, 50);
+      const progress = Math.max(0, Math.min(100, Number(goal.progress) || 0));
+      return title ? `${title} (${progress}%)` : '';
+    })
+    .filter(Boolean);
+  const summary = [
+    `Open tasks: ${openTasks.length ? openTasks.join('; ') : 'none'}`,
+    `Upcoming reminders: ${upcomingReminders.length ? upcomingReminders.join('; ') : 'none'}`,
+    `Active goals: ${activeGoals.length ? activeGoals.join('; ') : 'none'}`,
+    `Finance balance: ${sanitizeWorkspaceSnippet(formatMoney(getBalance()), 32)}`
+  ].join('\n');
+  return summary
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/```+/g, ' ')
+    .replace(/<<<+/g, ' ')
+    .replace(/>>>/g, ' ')
+    .trim()
+    .slice(0, WORKSPACE_CONTEXT_MAX_CHARS);
+}
+
 function getBalance() {
   const cents = state.transactions.reduce((total, transaction) => {
     const amount = Math.round(Number(transaction.amount) * 100);
@@ -994,7 +1051,7 @@ async function fetchCloudTtsAudio(chunk, controller) {
   const response = await fetch('/api/tts', {
     method: 'POST',
     headers: cloudTtsHeaders(),
-    body: JSON.stringify({ text: chunk, rate: speechRate }),
+    body: JSON.stringify({ text: chunk, rate: speechRate, pitch: speechPitch }),
     signal: controller.signal
   });
   if (!response.ok) {
@@ -1105,7 +1162,7 @@ async function playCloudChunk(chunk, generation, nextChunk = '') {
 function unlockSpeechAudio() {
   try {
     ensureCloudAudioContext();
-    if (cloudAudioContext) void cloudAudioContext.resume();
+    if (cloudAudioContext) void cloudAudioContext.resume().catch(() => {});
     if (!speechSynthesisAvailable()) return Promise.resolve(Boolean(cloudAudioContext));
     // A silent utterance during a real tap preserves iOS Safari's user activation.
     const primer = new SpeechSynthesisUtterance(' ');
@@ -1813,6 +1870,7 @@ async function talk(message) {
         message: prompt,
         memories: selectRelevantMemories(state.memories, prompt, 10),
         history: conversationHistory.slice(-8),
+        workspaceContext: buildWorkspaceContext(),
         stream: true
       }),
       signal: chatAbortController.signal
@@ -2326,6 +2384,7 @@ if (voiceRateInput) {
     speechRate = clampSpeechRate(voiceRateInput.value);
     storage.set('voiceRate', speechRate);
     setText('voice-rate-value', speechRate.toFixed(2));
+    abortCloudPrefetch();
   });
 }
 
@@ -2335,6 +2394,7 @@ if (voicePitchInput) {
     speechPitch = clampSpeechPitch(voicePitchInput.value);
     storage.set('voicePitch', speechPitch);
     setText('voice-pitch-value', speechPitch.toFixed(2));
+    abortCloudPrefetch();
   });
 }
 

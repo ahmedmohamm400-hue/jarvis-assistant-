@@ -460,9 +460,12 @@ test('chat context, memory controls and voice feedback are exposed accessibly', 
 });
 
 
-test('browser speech is identified as the spoken reply provider', () => {
-  assert.match(html, /BROWSER VOICE/);
+test('cloud Neural2-B speech is identified with a browser SpeechSynthesis fallback', () => {
+  assert.match(html, /Cloud Neural2-B/);
+  assert.match(html, /browser SpeechSynthesis as the fallback/);
+  assert.match(html, /NEURAL2-B/);
   assert.match(html, /Voice input language/);
+  assert.doesNotMatch(html, /BROWSER VOICE/);
   assert.doesNotMatch(html, /ELEVENLABS/);
 });
 
