@@ -994,7 +994,7 @@ async function fetchCloudTtsAudio(chunk, controller) {
   const response = await fetch('/api/tts', {
     method: 'POST',
     headers: cloudTtsHeaders(),
-    body: JSON.stringify({ text: chunk }),
+    body: JSON.stringify({ text: chunk, rate: speechRate }),
     signal: controller.signal
   });
   if (!response.ok) {
@@ -1873,6 +1873,18 @@ async function talk(message) {
       }
       cancelStreamingRender();
       consumeStreamingSpeech('', true);
+      if (!donePayload && !String(streamedReplyText || '').trim()) {
+        chatStreamActive = false;
+        setStreamingCursor(false);
+        const failureReply = 'The chat stream ended before a reply arrived. Please try again.';
+        if (voiceSessionActive) await respond(failureReply);
+        else respond(failureReply);
+        if (!speakReplies) {
+          setAssistantMode('error');
+          returnToIdle(3_500);
+        }
+        return;
+      }
       data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
     }
 
@@ -2266,12 +2278,12 @@ function populateVoiceSelect() {
 }
 
 function updateVoiceReadout(voice = resolveSpeechVoice(cachedSpeechVoices)) {
-  if (cloudVoiceHudActive && !cloudVoiceOff) {
+  const english = String(voiceLanguage).toLowerCase().startsWith('en');
+  if (cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive() && english) {
     setText('voice-readout', `VOICE · ${CLOUD_VOICE_READOUT}`);
     return;
   }
   const resolved = voice || resolveSpeechVoice(cachedSpeechVoices);
-  const english = String(voiceLanguage).toLowerCase().startsWith('en');
   const label = resolved?.name || (english ? (voiceName || 'AUTO') : 'AUTO');
   setText('voice-readout', `VOICE · ${label}`);
 }

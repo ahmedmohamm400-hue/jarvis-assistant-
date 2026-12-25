@@ -146,6 +146,7 @@ function createOrbHarness({ width = 168, reducedMotion = false } = {}) {
   const listeners = { document: {}, window: {} };
   const resizeObservers = [];
   const intersectionObservers = [];
+  const mutationObservers = [];
   const mediaListeners = [];
 
   function addListener(bucket, type, handler) {
@@ -247,8 +248,18 @@ function createOrbHarness({ width = 168, reducedMotion = false } = {}) {
   }
 
   class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.disconnected = false;
+      mutationObservers.push(this);
+    }
     observe() {}
-    disconnect() {}
+    disconnect() {
+      this.disconnected = true;
+    }
+    trigger() {
+      this.callback([]);
+    }
   }
 
   const window = {
@@ -288,6 +299,7 @@ function createOrbHarness({ width = 168, reducedMotion = false } = {}) {
     listeners,
     resizeObservers,
     intersectionObservers,
+    mutationObservers,
     mediaListeners,
     FakeMutationObserver,
     setWidth(nextWidth) {
@@ -360,6 +372,77 @@ test("orb loop pauses while hidden or offscreen and resumes when visible again",
     harness.resizeObservers[0].trigger();
     harness.intersectionObservers[0].trigger(true);
     assert.equal(harness.frames.size, 0, "destroyed orb must not resume");
+  } finally {
+    globalThis.document = previous.document;
+    globalThis.window = previous.window;
+    globalThis.MutationObserver = previous.MutationObserver;
+    globalThis.ResizeObserver = previous.ResizeObserver;
+    globalThis.IntersectionObserver = previous.IntersectionObserver;
+    if (previous.performance) globalThis.performance = previous.performance;
+  }
+});
+
+test("persisted pagehide pauses the orb and pageshow restarts it without dropping observers", async () => {
+  assert.match(orbSource, /if \(event\?\.persisted\) \{\s+stopLoop\(\);/);
+  assert.match(orbSource, /window\.addEventListener\('pageshow', handlePageShow\)/);
+  assert.match(orbSource, /function handlePageHide\(event\) \{[\s\S]*destroyOrbLoop\(\);/);
+
+  const harness = createOrbHarness({ width: 168 });
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    IntersectionObserver: globalThis.IntersectionObserver,
+    performance: globalThis.performance
+  };
+
+  globalThis.document = harness.document;
+  globalThis.window = harness.window;
+  globalThis.MutationObserver = harness.FakeMutationObserver;
+  globalThis.ResizeObserver = harness.window.ResizeObserver;
+  globalThis.IntersectionObserver = harness.window.IntersectionObserver;
+  if (!globalThis.performance) globalThis.performance = { now: () => 0 };
+
+  try {
+    await import(`../orb.js?bfcache=${Date.now()}`);
+    assert.equal(harness.frames.size, 1, "visible orb starts the animation loop");
+    assert.equal((harness.listeners.window.pagehide || []).length, 1);
+    assert.equal((harness.listeners.window.pageshow || []).length, 1);
+    assert.equal((harness.listeners.document.visibilitychange || []).length, 1);
+    assert.equal(harness.mutationObservers.length, 2);
+
+    harness.listeners.window.pagehide[0]({ persisted: true });
+    assert.equal(harness.frames.size, 0, "persisted pagehide must pause requestAnimationFrame");
+    assert.equal(harness.resizeObservers[0].disconnected, false, "ResizeObserver stays connected across bfcache");
+    assert.equal(harness.intersectionObservers[0].disconnected, false, "IntersectionObserver stays connected across bfcache");
+    assert.equal(harness.mutationObservers[0].disconnected, false, "themeObserver stays connected across bfcache");
+    assert.equal(harness.mutationObservers[1].disconnected, false, "modeObserver stays connected across bfcache");
+    assert.equal((harness.listeners.document.visibilitychange || []).length, 1, "visibilitychange stays bound across bfcache");
+    assert.equal((harness.listeners.window.pagehide || []).length, 1);
+    assert.equal((harness.listeners.window.pageshow || []).length, 1);
+
+    harness.listeners.window.pageshow[0]({ persisted: true });
+    assert.equal(harness.frames.size, 1, "pageshow restarts the loop after a persisted restore");
+    harness.flushFrame(48);
+    assert.equal(harness.frames.size, 1, "restored orb keeps requesting frames");
+
+    harness.resizeObservers[0].trigger();
+    assert.equal(harness.frames.size, 1, "ResizeObserver still resumes the loop after bfcache restore");
+    harness.intersectionObservers[0].trigger(false);
+    assert.equal(harness.frames.size, 0, "IntersectionObserver still pauses an offscreen restored orb");
+    harness.intersectionObservers[0].trigger(true);
+    assert.equal(harness.frames.size, 1, "IntersectionObserver still resumes an onscreen restored orb");
+
+    harness.listeners.window.pagehide[0]({ persisted: false });
+    assert.equal(harness.frames.size, 0, "a real unload still stops the animation loop");
+    assert.equal(harness.resizeObservers[0].disconnected, true);
+    assert.equal(harness.intersectionObservers[0].disconnected, true);
+    assert.equal(harness.mutationObservers[0].disconnected, true);
+    assert.equal(harness.mutationObservers[1].disconnected, true);
+    assert.equal((harness.listeners.document.visibilitychange || []).length, 0);
+    harness.listeners.window.pageshow[0]?.({ persisted: true });
+    assert.equal(harness.frames.size, 0, "destroyed orb must not resume on pageshow");
   } finally {
     globalThis.document = previous.document;
     globalThis.window = previous.window;

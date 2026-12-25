@@ -4,6 +4,9 @@ import { getRateLimitStatus } from '../../lib/rate-limit.js';
 export const TTS_MONTHLY_CHAR_CAP = 900_000;
 export const TTS_MAX_CHARS = 600;
 export const TTS_MAX_BODY_BYTES = 4_096;
+export const TTS_SPEAKING_RATE_DEFAULT = 0.95;
+export const TTS_SPEAKING_RATE_MIN = 0.70;
+export const TTS_SPEAKING_RATE_MAX = 1.20;
 const VOICE = 'en-GB-Neural2-B';
 const TTS_USAGE_TABLE_SQL = 'CREATE TABLE IF NOT EXISTS tts_usage (month TEXT PRIMARY KEY, chars INTEGER NOT NULL CHECK (chars >= 0))';
 const TTS_USAGE_UPSERT_SQL = `INSERT INTO tts_usage (month, chars) VALUES (strftime('%Y-%m', 'now'), ?)
@@ -33,6 +36,13 @@ export function onRequest() {
       'X-Content-Type-Options': 'nosniff'
     }
   });
+}
+
+export function clampTtsSpeakingRate(value) {
+  if (value === undefined || value === null || value === '') return TTS_SPEAKING_RATE_DEFAULT;
+  const rate = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(rate)) return TTS_SPEAKING_RATE_DEFAULT;
+  return Math.min(TTS_SPEAKING_RATE_MAX, Math.max(TTS_SPEAKING_RATE_MIN, rate));
 }
 
 function isMissingTableError(error) {
@@ -94,6 +104,7 @@ export async function onRequestPost({ request, env = {} }) {
   if (rateStatus !== 'ok') return fail('Voice is busy.', 429, { 'Retry-After': '60' });
 
   let text = '';
+  let speakingRate = TTS_SPEAKING_RATE_DEFAULT;
   try {
     if (isAuthRequired(env)) {
       const key = await loginLockoutKey(request);
@@ -105,6 +116,7 @@ export async function onRequestPost({ request, env = {} }) {
     }
     text = typeof parsed.body?.text === 'string' ? parsed.body.text.trim() : '';
     if (!text || text.length > TTS_MAX_CHARS) return fail('Invalid text.', 400);
+    speakingRate = clampTtsSpeakingRate(parsed.body?.rate);
 
     // Missing D1 or a failed reservation must never call Google.
     if (!env.JARVIS_DB) return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
@@ -126,7 +138,7 @@ export async function onRequestPost({ request, env = {} }) {
       body: JSON.stringify({
         input: { text },
         voice: { languageCode: 'en-GB', name: VOICE },
-        audioConfig: { audioEncoding: 'MP3', speakingRate: 0.95, pitch: -2 }
+        audioConfig: { audioEncoding: 'MP3', speakingRate, pitch: -2 }
       }),
       signal: AbortSignal.timeout(8_000)
     });

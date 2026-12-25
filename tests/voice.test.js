@@ -495,7 +495,7 @@ test("HUD readout shows Neural2-B for cloud playback and the browser voice on fa
   assert.match(indexHtml, /id="voice-readout"/);
   assert.match(mainJs, /const CLOUD_VOICE_READOUT = 'NEURAL2-B \(CLOUD\)'/);
   const readout = mainJs.slice(mainJs.indexOf("function updateVoiceReadout("), mainJs.indexOf("function syncVoiceControls("));
-  assert.match(readout, /if \(cloudVoiceHudActive && !cloudVoiceOff\) \{\s+setText\('voice-readout', `VOICE · \$\{CLOUD_VOICE_READOUT\}`\);/);
+  assert.match(readout, /if \(cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive\(\) && english\) \{\s+setText\('voice-readout', `VOICE · \$\{CLOUD_VOICE_READOUT\}`\);/);
   assert.match(readout, /resolved\?\.name \|\| \(english \? \(voiceName \|\| 'AUTO'\) : 'AUTO'\)/);
   const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
   assert.match(player, /cloudVoiceHudActive = true;\s+updateVoiceReadout\(\);/);
