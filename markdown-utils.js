@@ -359,7 +359,15 @@ export async function copyHudCode(text, button, options = {}) {
     }
     return true;
   } catch {
-    if (label) label.textContent = 'Copy failed';
+    if (label) {
+      label.textContent = 'Copy failed';
+      const schedule = options.setTimeout || (typeof setTimeout === 'function' ? setTimeout : null);
+      if (schedule) {
+        schedule(() => {
+          if (label.textContent === 'Copy failed') label.textContent = 'Copy';
+        }, options.feedbackMs ?? COPY_FEEDBACK_MS);
+      }
+    }
     return false;
   }
 }

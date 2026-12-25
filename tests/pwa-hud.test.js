@@ -130,6 +130,22 @@ test("PNG icons are real high-contrast Arc Reactor rasters, not placeholders", (
   }
 });
 
+test("standalone PWA HUD keeps the topbar and sidebar clear of iOS safe-area insets", () => {
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /apple-mobile-web-app-status-bar-style" content="black-translucent"/);
+  assert.match(css, /\.main-area\{[^}]*env\(safe-area-inset-top\)/);
+  assert.match(css, /\.sidebar\{[^}]*env\(safe-area-inset-top\)/);
+  assert.match(
+    css,
+    /\.main-area \{[^}]*padding: env\(safe-area-inset-top\) max\(12px, env\(safe-area-inset-right\)\) max\(8px, env\(safe-area-inset-bottom\)\) max\(12px, env\(safe-area-inset-left\)\);/
+  );
+  assert.match(
+    css,
+    /\.sidebar\{[^}]*padding:calc\(20px \+ env\(safe-area-inset-top\)\) 16px calc\(22px \+ env\(safe-area-inset-bottom\)\)/
+  );
+  assert.match(css, /\.main-area\{padding-top:env\(safe-area-inset-top\)\}/);
+});
+
 test("response HUD exposes Copy and Retry controls under the reply shell", () => {
   assert.match(html, /class="response-shell"/);
   assert.match(html, /id="response-actions"/);
@@ -200,4 +216,56 @@ test("HUD action strip hides Copy until a reply exists and shows Retry only afte
   context.syncResponseActions();
   assert.equal(elements["response-copy"].hidden, true);
   assert.equal(elements["response-retry"].hidden, true);
+});
+
+test("clearing chat resets Retry so a stale failed turn cannot linger", () => {
+  const clearer = main.slice(main.indexOf("async function clearSavedConversation("), main.indexOf("function renderResponse("));
+  const wipeStart = clearer.indexOf("wipeLocal: () => {");
+  const wipeEnd = clearer.indexOf("      }\n    });", wipeStart);
+  assert.ok(wipeStart >= 0 && wipeEnd > wipeStart, "conversation wipeLocal must stay in clearSavedConversation");
+  const wipe = clearer.slice(wipeStart, wipeEnd);
+  assert.match(wipe, /lastChatPrompt = ''/);
+  assert.match(wipe, /lastTurnFailed = false/);
+  assert.match(wipe, /syncResponseActions\(\)/);
+
+  const start = main.indexOf("function currentCopyableReply()");
+  const end = main.indexOf("function speechSynthesisAvailable()");
+  assert.ok(start >= 0 && end > start);
+
+  const elements = {
+    "response-copy": { hidden: false, disabled: false, textContent: "Copy" },
+    "response-retry": { hidden: false, disabled: false, textContent: "Retry" },
+    "response-actions": { hidden: false }
+  };
+  const context = {
+    lastReply: "The request took too long and was stopped. Please try again.",
+    lastChatPrompt: "Status report",
+    lastTurnFailed: true,
+    chatPending: false,
+    chatStreamActive: false,
+    conversationHistory: [{ role: "user", content: "Status report" }],
+    savedConversation: [{ role: "user", content: "Status report" }],
+    storage: { set() {} },
+    resetReadyState: true,
+    renderConversationLog() {},
+    renderResponse() {},
+    $(id) {
+      return elements[id] || null;
+    }
+  };
+  vm.runInNewContext(
+    `${main.slice(start, end)}\nthis.syncResponseActions = syncResponseActions;\nthis.wipeLocal = () => {\n${wipe.replace("wipeLocal: () => {", "").replace(/\}\s*$/, "")}\n};`,
+    context
+  );
+
+  context.syncResponseActions();
+  assert.equal(elements["response-retry"].hidden, false);
+
+  context.wipeLocal();
+  assert.equal(context.lastChatPrompt, "");
+  assert.equal(context.lastTurnFailed, false);
+  assert.equal(elements["response-retry"].hidden, true);
+  assert.equal(elements["response-retry"].disabled, true);
+  assert.equal(elements["response-copy"].hidden, true);
+  assert.equal(elements["response-actions"].hidden, true);
 });

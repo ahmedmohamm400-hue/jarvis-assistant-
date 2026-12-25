@@ -264,6 +264,92 @@ test("empty SSE streams that close without done do not pollute conversation hist
   assert.equal(JSON.stringify(context.savedConversation), savedBefore);
 });
 
+test("empty /api/chat replies render the fallback error and enable Retry without polluting history", async () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
+  const start = talk.indexOf("    const reply = typeof data.reply === 'string' ? data.reply.trim() : streamedReplyText.trim();");
+  const end = talk.indexOf("    lastTurnFailed = !reply;\n    syncResponseActions();");
+  assert.ok(start >= 0 && end > start, "talk() must keep the empty-reply fallback next to history persistence");
+  const snippet = talk.slice(start, end + "    lastTurnFailed = !reply;\n    syncResponseActions();".length);
+  assert.match(snippet, /if \(reply\) \{[\s\S]*appendConversationTurn[\s\S]*storage\.set\('conversationHistory'[\s\S]*savedConversation/);
+  assert.match(snippet, /I received an empty response from the chat service\. Please try again\./);
+
+  const responses = [];
+  const elements = {
+    "response-copy": { hidden: true, disabled: true, textContent: "Copy" },
+    "response-retry": { hidden: true, disabled: true, textContent: "Retry" },
+    "response-actions": { hidden: true }
+  };
+  const context = {
+    data: { reply: "   " },
+    streamedReplyText: "",
+    mediaType: "application/json",
+    prompt: "Status report",
+    conversationHistory: [{ role: "user", content: "Hello" }],
+    savedConversation: [{ role: "user", content: "Hello" }],
+    lastReply: "",
+    lastChatPrompt: "Status report",
+    lastTurnFailed: false,
+    chatPending: false,
+    chatStreamActive: false,
+    voiceSessionActive: false,
+    speakReplies: false,
+    streamingSpeechStarted: false,
+    turn: 1,
+    chatTurnGeneration: 1,
+    storage: {
+      writes: [],
+      set(key, value) {
+        this.writes.push([key, value]);
+      }
+    },
+    updateTokenUsage() {},
+    appendConversationTurn(history, prompt, reply) {
+      return [...history, { role: "user", content: prompt }, { role: "assistant", content: reply }];
+    },
+    capSavedConversation(messages) {
+      return messages;
+    },
+    renderConversationLog() {},
+    renderResponse() {},
+    setStreamingCursor() {},
+    releaseIdleStreamingSpeech() {},
+    finishStreamingSpeech: async () => {},
+    setAssistantMode() {},
+    returnToIdle() {},
+    respond(message) {
+      responses.push(message);
+      context.lastReply = message;
+    },
+    currentCopyableReply() {
+      return String(context.lastReply || "").trim();
+    },
+    $(id) {
+      return elements[id] || null;
+    },
+    syncResponseActions() {
+      const busy = context.chatPending || context.chatStreamActive;
+      const canCopy = Boolean(context.currentCopyableReply()) && !busy;
+      const canRetry = context.lastTurnFailed && Boolean(context.lastChatPrompt) && !busy;
+      elements["response-copy"].hidden = !canCopy;
+      elements["response-copy"].disabled = !canCopy;
+      elements["response-retry"].hidden = !canRetry;
+      elements["response-retry"].disabled = !canRetry;
+      elements["response-actions"].hidden = !(canCopy || canRetry);
+    }
+  };
+  const historyBefore = JSON.stringify(context.conversationHistory);
+  const savedBefore = JSON.stringify(context.savedConversation);
+  await vm.runInNewContext(`(async () => { ${snippet} })()`, context);
+  assert.deepEqual(responses, ["I received an empty response from the chat service. Please try again."]);
+  assert.equal(context.lastTurnFailed, true);
+  assert.equal(JSON.stringify(context.conversationHistory), historyBefore);
+  assert.equal(JSON.stringify(context.savedConversation), savedBefore);
+  assert.deepEqual(context.storage.writes, []);
+  assert.equal(elements["response-retry"].hidden, false);
+  assert.equal(elements["response-retry"].disabled, false);
+});
+
 test("streaming HUD shows a responding cursor and keeps the message field available", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
