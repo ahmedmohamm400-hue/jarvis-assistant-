@@ -269,3 +269,93 @@ test("clearing chat resets Retry so a stale failed turn cannot linger", () => {
   assert.equal(elements["response-copy"].hidden, true);
   assert.equal(elements["response-actions"].hidden, true);
 });
+
+test("starting a new chat keeps lastReply empty and Copy/Retry hidden after confirmation", async () => {
+  const clearer = main.slice(main.indexOf("async function clearSavedConversation("), main.indexOf("function renderResponse("));
+  assert.match(clearer, /respond\(successMessage \|\| 'Saved conversation history cleared\.', \{ speak: false, recordLastReply: false \}\)/);
+  assert.match(main, /successMessage: 'A new conversation is ready\.'/);
+  assert.match(main, /resetReadyState: true/);
+
+  const start = main.indexOf("function currentCopyableReply()");
+  const end = main.indexOf("function speechSynthesisAvailable()");
+  const respondStart = main.indexOf("function respond(message, options = {})");
+  const respondEnd = main.indexOf("function speechText(");
+  assert.ok(start >= 0 && end > start);
+  assert.ok(respondStart >= 0 && respondEnd > respondStart);
+
+  const elements = {
+    "response-copy": { hidden: false, disabled: false, textContent: "Copy" },
+    "response-retry": { hidden: false, disabled: false, textContent: "Retry" },
+    "response-actions": { hidden: false },
+    response: { textContent: "Ready when you are, Sir.", dataset: {} }
+  };
+  const context = {
+    lastReply: "Ready when you are, Sir.",
+    lastChatPrompt: "Status report",
+    lastTurnFailed: true,
+    chatPending: false,
+    chatStreamActive: false,
+    conversationHistory: [{ role: "user", content: "Status report" }],
+    savedConversation: [{ role: "assistant", content: "Ready when you are, Sir." }],
+    streamedReplyText: "Ready when you are, Sir.",
+    speakReplies: false,
+    loginPassword: "",
+    storage: { set() {} },
+    window: { confirm: () => true },
+    isChatUnlocked: () => true,
+    chatAuthHeaders: () => ({}),
+    fetch: async () => ({ ok: true }),
+    readHistoryResponse: async () => ({}),
+    clearConversationAfterServerConfirm: async ({ wipeLocal }) => {
+      wipeLocal();
+    },
+    renderConversationLog() {},
+    renderResponse(message) {
+      elements.response.textContent = String(message ?? "");
+      context.syncResponseActions();
+    },
+    renderMarkdown(element, message) {
+      element.textContent = String(message ?? "");
+    },
+    cancelStreamingRender() {},
+    asText(value) { return String(value ?? ""); },
+    safeExternalUrl() { return ""; },
+    document: { createElement() { return { append() {}, className: "" }; }, createTextNode() { return {}; } },
+    setAssistantMode() {},
+    returnToIdle() {},
+    speak: async () => false,
+    showToast() {},
+    $(id) {
+      return elements[id] || null;
+    }
+  };
+
+  vm.runInNewContext(
+    `${main.slice(start, end)}
+     ${main.slice(respondStart, respondEnd)}
+     ${clearer}
+     this.syncResponseActions = syncResponseActions;
+     this.respond = respond;
+     this.clearSavedConversation = clearSavedConversation;`,
+    context
+  );
+
+  context.syncResponseActions();
+  assert.equal(elements["response-copy"].hidden, false);
+
+  await context.clearSavedConversation({
+    confirmMessage: "Start a new conversation? This clears the saved chat history.",
+    successMessage: "A new conversation is ready.",
+    resetReadyState: true
+  });
+
+  assert.equal(context.lastReply, "");
+  assert.equal(context.lastChatPrompt, "");
+  assert.equal(context.lastTurnFailed, false);
+  assert.equal(elements.response.textContent, "A new conversation is ready.");
+  assert.equal(elements["response-copy"].hidden, true);
+  assert.equal(elements["response-copy"].disabled, true);
+  assert.equal(elements["response-retry"].hidden, true);
+  assert.equal(elements["response-retry"].disabled, true);
+  assert.equal(elements["response-actions"].hidden, true);
+});
