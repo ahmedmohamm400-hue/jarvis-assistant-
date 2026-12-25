@@ -4,11 +4,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   clampTtsSpeakingRate,
+  mapTtsPitch,
   onRequest,
   onRequestPost,
   TTS_MAX_BODY_BYTES,
   TTS_MAX_CHARS,
   TTS_MONTHLY_CHAR_CAP,
+  TTS_PITCH_DEFAULT,
+  TTS_PITCH_MAX,
+  TTS_PITCH_MIN,
   TTS_SPEAKING_RATE_DEFAULT,
   TTS_SPEAKING_RATE_MAX,
   TTS_SPEAKING_RATE_MIN
@@ -192,6 +196,7 @@ test("synthesizes Neural2-B audio under the monthly free-tier cap", async () => 
     assert.equal(payload.voice.name, "en-GB-Neural2-B");
     assert.equal(payload.input.text, "Good evening.");
     assert.equal(payload.audioConfig.speakingRate, TTS_SPEAKING_RATE_DEFAULT);
+    assert.equal(payload.audioConfig.pitch, TTS_PITCH_DEFAULT);
     return googleSuccess();
   };
   const db = createSqliteD1();
@@ -410,7 +415,7 @@ test("defaults missing or invalid Cloud TTS rates to 0.95", async () => {
 test("dashboard sends the Voice Speed slider value as Cloud TTS rate", () => {
   const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
   const fetchCloud = main.slice(main.indexOf("async function fetchCloudTtsAudio("), main.indexOf("function canPrefetchCloudChunk("));
-  assert.match(fetchCloud, /JSON\.stringify\(\{ text: chunk, rate: speechRate \}\)/);
+  assert.match(fetchCloud, /JSON\.stringify\(\{ text: chunk, rate: speechRate, pitch: speechPitch \}\)/);
 });
 
 test("does not permanently disable cloud voice on transient 503 TTS errors", () => {
@@ -420,4 +425,66 @@ test("does not permanently disable cloud voice on transient 503 TTS errors", () 
   assert.doesNotMatch(failure, /if \(response\.status === 503\) cloudVoiceOff = true/);
   assert.match(failure, /response\.headers\.get\('X-TTS-Reason'\) === 'quota'/);
   assert.match(failure, /cloudVoiceOff = true/);
+});
+
+async function pitchFor(body) {
+  let pitch = null;
+  globalThis.fetch = async (_url, options) => {
+    pitch = JSON.parse(options.body).audioConfig.pitch;
+    return googleSuccess();
+  };
+  const response = await onRequestPost({
+    request: makeRequest(body),
+    env: envWith(createSqliteD1())
+  });
+  assert.equal(response.status, 200);
+  return pitch;
+}
+
+test("maps Cloud TTS pitch around -2.0 at the default 0.88 slider value", () => {
+  assert.equal(TTS_PITCH_DEFAULT, -2);
+  assert.equal(TTS_PITCH_MIN, -6);
+  assert.equal(TTS_PITCH_MAX, 4);
+  assert.equal(mapTtsPitch(0.88), -2);
+  assert.equal(mapTtsPitch(0.6), -5.36);
+  assert.equal(mapTtsPitch(1.2), 1.84);
+});
+
+test("clamps mapped Cloud TTS pitch to [-6, 4]", () => {
+  assert.equal(mapTtsPitch(0), TTS_PITCH_MIN);
+  assert.equal(mapTtsPitch(0.1), TTS_PITCH_MIN);
+  assert.equal(mapTtsPitch(2), TTS_PITCH_MAX);
+  assert.equal(mapTtsPitch(9), TTS_PITCH_MAX);
+  assert.ok(mapTtsPitch(0.6) >= TTS_PITCH_MIN && mapTtsPitch(0.6) <= TTS_PITCH_MAX);
+  assert.ok(mapTtsPitch(1.2) >= TTS_PITCH_MIN && mapTtsPitch(1.2) <= TTS_PITCH_MAX);
+});
+
+test("defaults missing or invalid Cloud TTS pitch to -2.0", async () => {
+  assert.equal(mapTtsPitch(undefined), -2);
+  assert.equal(mapTtsPitch(null), -2);
+  assert.equal(mapTtsPitch(""), -2);
+  assert.equal(mapTtsPitch("high"), -2);
+  assert.equal(mapTtsPitch(Number.NaN), -2);
+  assert.equal(await pitchFor({ text: "Good evening." }), -2);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: "high" }), -2);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: null }), -2);
+});
+
+test("passes a mapped Cloud TTS pitch through as audioConfig.pitch", async () => {
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: 0.88 }), -2);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: 0.6 }), -5.36);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: 1.2 }), 1.84);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: 0 }), -6);
+  assert.equal(await pitchFor({ text: "Good evening.", pitch: 2 }), 4);
+});
+
+test("dashboard sends the Voice Pitch slider, invalidates prefetch, and catches resume rejections", () => {
+  const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  const fetchCloud = main.slice(main.indexOf("async function fetchCloudTtsAudio("), main.indexOf("function canPrefetchCloudChunk("));
+  assert.match(fetchCloud, /pitch: speechPitch/);
+  const rateHandler = main.slice(main.indexOf("const voiceRateInput = $('voice-rate');"), main.indexOf("const voicePitchInput = $('voice-pitch');"));
+  const pitchHandler = main.slice(main.indexOf("const voicePitchInput = $('voice-pitch');"), main.indexOf("bind('preview-voice'"));
+  assert.match(rateHandler, /abortCloudPrefetch\(\)/);
+  assert.match(pitchHandler, /abortCloudPrefetch\(\)/);
+  assert.match(main, /cloudAudioContext\.resume\(\)\.catch\(\(\) => \{\}\)/);
 });
