@@ -62,7 +62,7 @@ test("dashboard chat is unlocked by default and hides the password form", () => 
   const labHtml = readFileSync(new URL("../public/lab.html", import.meta.url), "utf8");
   const labJs = readFileSync(new URL("../public/lab.js", import.meta.url), "utf8");
   assert.match(html, /id="login-form"[^>]*hidden/);
-  assert.match(js, /let chatAuthRequired = false/);
+  assert.match(js, /let chatAuthRequired = null/);
   assert.match(js, /async function syncChatAccessFromHealth\(/);
   assert.match(js, /fetch\('\/api\/health'\)/);
   assert.match(js, /chatAuthRequired = data\?\.authRequired === true/);
@@ -258,6 +258,35 @@ test("memory vault hydrates from D1 and syncs add, edit, delete, and clear actio
   const deleteIndex = clearer.indexOf("/api/memories?all=1");
   const wipeIndex = clearer.indexOf("clearJarvisStorage(localStorage)");
   assert.ok(deleteIndex > -1 && wipeIndex > deleteIndex);
+  assert.match(clearer, /Synced cross-device memories will also be cleared/);
+});
+
+test("memory vault boot waits for health before restoring and does not race a second startup fetch", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(js, /let chatAuthRequired = null/);
+  assert.match(js, /return Boolean\(loginPassword\) \|\| chatAuthRequired === false/);
+  const health = js.slice(js.indexOf("async function syncChatAccessFromHealth("), js.indexOf("function setLoginStatus("));
+  assert.match(health, /await restoreSavedMemories\(\)/);
+  const login = js.slice(js.indexOf("bind\('login-form', 'submit'"), js.indexOf("bind\('chat-form', 'submit'"));
+  assert.match(login, /void restoreSavedMemories\(\)/);
+  const boot = js.slice(js.lastIndexOf("applyLocalConversationFallback();"));
+  assert.match(boot, /void syncChatAccessFromHealth\(\)/);
+  assert.doesNotMatch(boot, /restoreSavedMemories/);
+});
+
+test("memory vault surfaces D1 sync failures and toggles the HUD badge", () => {
+  const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(html, /id="memory-sync-badge">LOCAL</);
+  assert.match(js, /function setMemorySyncBadge\(synced\)/);
+  assert.match(js, /setText\('memory-sync-badge', synced === true \? 'SYNCED' : 'LOCAL'\)/);
+  const upsert = js.slice(js.indexOf("async function syncMemoryUpsert("), js.indexOf("async function syncRestoredMemories("));
+  assert.match(upsert, /showToast\(error\?\.message \|\| 'I could not sync that memory to the server\.', 'error'\)/);
+  assert.match(upsert, /setMemorySyncBadge\(true\)/);
+  assert.match(upsert, /setMemorySyncBadge\(false\)/);
+  assert.doesNotMatch(upsert, /console\.warn\('J\.A\.R\.V\.I\.S\. could not sync that memory to the server\.'/);
+  const restore = js.slice(js.indexOf("async function restoreSavedMemories("), js.indexOf("async function syncMemoryUpsert("));
+  assert.match(restore, /setMemorySyncBadge\(true\)/);
+  assert.match(restore, /setMemorySyncBadge\(false\)/);
 });
 
 test("chat UI explains provider-reported token use without exposing plan balances", () => {
@@ -288,6 +317,13 @@ test("backup restore clears existing keys and checks every storage write", () =>
   assert.match(js, /clearBackupKeys: \(\) => clearBackupKeys\(localStorage\)/);
   assert.match(js, /set: \(key, value\) => storage\.set\(key, value\)/);
   assert.match(js, /if \(!restored\) \{\s+showToast\('Could not restore this backup\. Check available browser storage\.', 'error'\);\s+return;/);
+  assert.match(js, /async function syncRestoredMemories\(/);
+  assert.match(js, /const memoriesSynced = await syncRestoredMemories\(Array\.isArray\(values\.memories\) \? values\.memories : \[\]\);/);
+  assert.match(js, /if \(!memoriesSynced\) return;/);
+  const restoreSync = js.slice(js.indexOf("async function syncRestoredMemories("), js.indexOf("async function syncMemoryDelete("));
+  assert.match(restoreSync, /\/api\/memories\?all=1/);
+  assert.match(restoreSync, /JSON\.stringify\(\{ memories: restored \}\)/);
+  assert.match(restoreSync, /showToast\(error\?\.message \|\| 'I could not sync restored memories to the server\.', 'error'\)/);
 });
 
 test("chat error replies do not race returnToIdle against spoken playback", () => {
