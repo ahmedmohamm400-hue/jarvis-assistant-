@@ -276,11 +276,16 @@ function truncateSpeechAtSentence(text, maxLength) {
 export function cleanSpeechText(message, maxLength = MAX_SPEECH_CHARS) {
   let text = String(message ?? '');
   text = text.replace(/```[\s\S]*?```/g, ' ');
-  text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/)[^)]+\)/g, '$1');
-  text = text.replace(/https?:\/\/\S+/g, ' ');
+  text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+\)/gi, '$1');
+  text = text.replace(/(?:https?:\/\/|mailto:)\S+/gi, ' ');
   text = text.replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, ' ');
   text = text.replace(/\|/g, ' ');
-  text = text.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  text = text.replace(/^\s{0,3}#{1,6}[ \t]+([^\n]*)$/gm, (_match, heading) => {
+    const trimmed = String(heading ?? '').replace(/[ \t]+$/g, '');
+    if (!trimmed) return '';
+    const last = trimmed[trimmed.length - 1];
+    return last === '.' || last === '!' || last === '?' ? trimmed : `${trimmed}.`;
+  });
   text = text.replace(/^\s{0,3}>\s?/gm, '');
   text = text.replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '');
   text = text.replace(/\[\d+\]/g, '');

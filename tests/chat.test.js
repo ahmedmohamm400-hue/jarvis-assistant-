@@ -1172,6 +1172,76 @@ test("streamWithGemini streams SSE deltas from Gemini streamGenerateContent on G
   assert.equal(calls[1], "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse");
 });
 
+function workersAiSseStream(tokens) {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const token of tokens) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ response: token })}\n\n`));
+      }
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    }
+  });
+}
+
+test("streamWithWorkersAi streams SSE response deltas from the AI binding", async () => {
+  let runOptions;
+  globalThis.fetch = async (url, options) => {
+    if (requestHostname(url) === "api.groq.com") {
+      assert.equal(JSON.parse(options.body).stream, true);
+      return new Response("nope", { status: 500 });
+    }
+    if (requestHostname(url) === "generativelanguage.googleapis.com") {
+      return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      GEMINI_API_KEY: "test-gemini-key",
+      AI: {
+        async run(model, options) {
+          assert.equal(model, "@cf/meta/llama-3.1-8b-instruct");
+          runOptions = options;
+          return workersAiSseStream(["Workers ", "AI ", "stream."]);
+        }
+      }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(runOptions.stream, true);
+  assert.equal(runOptions.max_tokens, 2048);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Workers ", "AI ", "stream."]);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Workers AI stream.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
+});
+
+test("streamWithWorkersAi falls back cleanly when the AI binding returns a non-stream object", async () => {
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      AI: { async run(_model, options) {
+        assert.equal(options.stream, true);
+        return { response: "Workers AI object fallback." };
+      } }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "delta").data.token, "Workers AI object fallback.");
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Workers AI object fallback.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
+});
+
 test("falls back to Workers AI when Gemini streaming fails before tokens", async () => {
   globalThis.fetch = async (url) => {
     if (requestHostname(url) === "api.groq.com") {

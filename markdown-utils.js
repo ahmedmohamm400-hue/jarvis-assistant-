@@ -101,6 +101,29 @@ function findClosing(text, start, marker) {
   return -1;
 }
 
+function isMarkdownSpace(char) {
+  return char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f';
+}
+
+function canOpenAsteriskEmphasis(text, index) {
+  const next = text[index + 1];
+  return Boolean(next) && next !== '*' && !isMarkdownSpace(next);
+}
+
+function canCloseAsteriskEmphasis(text, index) {
+  const previous = text[index - 1];
+  return Boolean(previous) && previous !== '*' && !isMarkdownSpace(previous);
+}
+
+function findAsteriskEmphasisClose(text, start) {
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] !== '*') continue;
+    if (text[i + 1] === '*' || text[i - 1] === '*') continue;
+    if (canCloseAsteriskEmphasis(text, i)) return i;
+  }
+  return -1;
+}
+
 function tryParseLink(text, start) {
   if (text[start] !== '[') return null;
   let i = start + 1;
@@ -159,9 +182,9 @@ export function parseInline(text) {
       }
     }
 
-    if (char === '*' && source[i + 1] !== '*') {
-      const close = findClosing(source, i + 1, '*');
-      if (close !== -1 && close > i + 1 && source[close + 1] !== '*') {
+    if (char === '*' && canOpenAsteriskEmphasis(source, i)) {
+      const close = findAsteriskEmphasisClose(source, i + 1);
+      if (close !== -1 && close > i + 1) {
         flushPlain();
         nodes.push({ type: 'em', children: parseInline(source.slice(i + 1, close)) });
         i = close + 1;

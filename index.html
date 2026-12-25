@@ -106,7 +106,7 @@
           <div class="system-metric"><span class="metric-orb cyan">◷</span><span><small>LOCAL TIME</small><b id="time-stat">--:--</b></span><em>LIVE</em></div>
           <div class="system-metric"><span class="metric-orb green">✓</span><span><small>OPEN TASKS</small><b id="task-stat">0</b></span><em>LOCAL</em></div>
           <div class="system-metric"><span class="metric-orb violet">€</span><span><small>FINANCE BALANCE</small><b id="balance-stat">€0.00</b></span><em>LOCAL</em></div>
-          <div class="system-metric"><span class="metric-orb amber">◈</span><span><small>SAVED MEMORIES</small><b id="memory-stat">0</b></span><em id="memory-sync-badge">LOCAL</em></div>
+          <div class="system-metric"><span class="metric-orb amber">◈</span><span><small>SAVED MEMORIES</small><b id="memory-stat">0</b></span><em id="memory-sync-badge" class="memory-sync-badge" data-memory-sync-badge>LOCAL</em></div>
           <div class="system-note"><span>✦</span> All core dashboard tools are running locally on this device.</div>
         </aside>
       </section>
@@ -163,7 +163,7 @@
             <ul id="finance-list" class="record-list"></ul>
           </article>
           <article id="memory-module" class="module panel">
-            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◈</span><div><h3>Memory vault</h3><p>Say “Remember …” to save useful facts across your devices.</p></div></div><span class="tag local">SYNCED</span></div>
+            <div class="module-head"><div class="module-title"><span class="module-icon cyan-bg">◈</span><div><h3>Memory vault</h3><p>Say “Remember …” to save useful facts across your devices.</p></div></div><span class="tag local memory-sync-badge" data-memory-sync-badge>LOCAL</span></div>
             <form id="memory-form" class="form-row"><input id="memory-input" maxlength="300" placeholder="Remember that…" aria-label="Memory to save"><select id="memory-category" aria-label="Memory category"><option value="auto">Auto-detect category</option><option value="general">General</option><option value="personal">Personal</option><option value="preferences">Preferences</option><option value="work">Work</option><option value="goals">Goals</option></select><button class="button-primary" type="submit">Save</button></form>
             <div class="memory-tools"><input id="memory-search" type="search" maxlength="100" placeholder="Search your memories…" aria-label="Search saved memories"><small id="memory-count">0 / 200 saved</small></div>
             <ul id="memory-list" class="record-list"></ul>

@@ -520,10 +520,17 @@ function renderConversationLog(messages) {
     const label = document.createElement('span');
     label.className = 'conversation-role';
     label.textContent = item.role === 'user' ? 'YOU' : 'J.A.R.V.I.S.';
-    const body = document.createElement('p');
-    body.className = 'conversation-text';
-    body.textContent = item.content;
-    row.append(label, body);
+    if (item.role === 'assistant') {
+      const body = document.createElement('div');
+      body.className = 'conversation-text conversation-md';
+      renderMarkdown(body, item.content);
+      row.append(label, body);
+    } else {
+      const body = document.createElement('p');
+      body.className = 'conversation-text';
+      body.textContent = item.content;
+      row.append(label, body);
+    }
     log.append(row);
   }
   log.scrollTop = log.scrollHeight;
@@ -639,7 +646,10 @@ function memoryAuthHeaders() {
 }
 
 function setMemorySyncBadge(synced) {
-  setText('memory-sync-badge', synced === true ? 'SYNCED' : 'LOCAL');
+  const label = synced === true ? 'SYNCED' : 'LOCAL';
+  document.querySelectorAll('[data-memory-sync-badge], .memory-sync-badge').forEach((badge) => {
+    badge.textContent = label;
+  });
 }
 
 function applySavedMemories(memories) {
@@ -722,21 +732,17 @@ async function syncRestoredMemories(memories) {
   if (!isChatUnlocked()) return true;
   const restored = cleanMemories(memories);
   try {
-    await readMemoriesResponse(await fetch('/api/memories?all=1', {
-      method: 'DELETE',
-      headers: memoryAuthHeaders()
+    const saved = await readMemoriesResponse(await fetch('/api/memories', {
+      method: 'POST',
+      headers: memoryAuthHeaders(),
+      body: JSON.stringify({ memories: restored, replace: true })
     }));
-    if (restored.length) {
-      await readMemoriesResponse(await fetch('/api/memories', {
-        method: 'POST',
-        headers: memoryAuthHeaders(),
-        body: JSON.stringify({ memories: restored })
-      }));
-    }
+    if (Array.isArray(saved.memories)) applySavedMemories(saved.memories);
     storage.set(MEMORIES_IMPORTED_STORAGE_KEY, true);
     setMemorySyncBadge(true);
     return true;
   } catch (error) {
+    storage.set(MEMORIES_IMPORTED_STORAGE_KEY, false);
     setMemorySyncBadge(false);
     showToast(error?.message || 'I could not sync restored memories to the server.', 'error');
     return false;
@@ -836,6 +842,7 @@ async function clearAllLocalData() {
 function renderResponse(message, sources = []) {
   const element = $('response');
   if (!element) return;
+  cancelStreamingRender();
   delete element.dataset.streaming;
   renderMarkdown(element, String(message ?? ''));
 
@@ -1126,6 +1133,31 @@ function setStreamingCursor(active) {
   else delete element.dataset.streaming;
 }
 
+let streamingRenderFrame = 0;
+let streamingRenderText = '';
+
+function cancelStreamingRender() {
+  if (!streamingRenderFrame) return;
+  if (typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(streamingRenderFrame);
+  } else {
+    window.clearTimeout(streamingRenderFrame);
+  }
+  streamingRenderFrame = 0;
+}
+
+function scheduleStreamingRender(message) {
+  streamingRenderText = String(message ?? '');
+  if (streamingRenderFrame) return;
+  const schedule = typeof window.requestAnimationFrame === 'function'
+    ? window.requestAnimationFrame.bind(window)
+    : (callback) => window.setTimeout(callback, 16);
+  streamingRenderFrame = schedule(() => {
+    streamingRenderFrame = 0;
+    renderStreamingResponse(streamingRenderText);
+  });
+}
+
 function renderStreamingResponse(message) {
   const element = $('response');
   if (!element) return;
@@ -1146,6 +1178,7 @@ function waitForStreamingSpeechIdle() {
 
 function abortActiveChat(reason = 'barge-in') {
   chatAbortReason = reason;
+  cancelStreamingRender();
   if (chatAbortController) {
     try { chatAbortController.abort(); } catch (error) {
       console.warn('J.A.R.V.I.S. could not abort the active chat stream.', error);
@@ -1692,10 +1725,14 @@ async function talk(message) {
           }
         }
         streamedReplyText += token;
-        renderStreamingResponse(streamedReplyText);
+        scheduleStreamingRender(streamedReplyText);
         consumeStreamingSpeech(token);
       });
-      if (turn !== chatTurnGeneration) return;
+      if (turn !== chatTurnGeneration) {
+        cancelStreamingRender();
+        return;
+      }
+      cancelStreamingRender();
       consumeStreamingSpeech('', true);
       data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
     }
@@ -1734,6 +1771,7 @@ async function talk(message) {
     else respond(finalReply, { sources: data.sources });
   } catch (error) {
     if (turn !== chatTurnGeneration) return;
+    cancelStreamingRender();
     chatStreamActive = false;
     setStreamingCursor(false);
     if (error?.name === 'AbortError') {
@@ -1753,6 +1791,7 @@ async function talk(message) {
   } finally {
     window.clearTimeout(timeout);
     if (turn === chatTurnGeneration) {
+      cancelStreamingRender();
       chatAbortController = null;
       chatStreamActive = false;
       setStreamingCursor(false);

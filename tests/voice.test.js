@@ -263,6 +263,23 @@ See the briefing [1] for details, e.g. power & cooling at 98% 🔧
   assert.equal(cleaned.includes("|"), false);
 });
 
+test("unwraps mailto links and pauses after markdown headings", () => {
+  const cleaned = cleanSpeechText(`
+# Status
+Mail [ops](mailto:ops@example.com) or mailto:alerts@example.com
+## Already done.
+Ready when you are.
+`);
+  assert.equal(cleaned.includes("mailto:"), false);
+  assert.equal(cleaned.includes("#"), false);
+  assert.match(cleaned, /Status\./);
+  assert.match(cleaned, /ops/);
+  assert.equal(cleaned.includes("ops@example.com"), false);
+  assert.equal(cleaned.includes("alerts@example.com"), false);
+  assert.match(cleaned, /Already done\./);
+  assert.equal(cleaned.includes("Already done.."), false);
+});
+
 test("truncates overly long speech at a clean sentence boundary", () => {
   const text = `${"Ready. ".repeat(20)}This trailing sentence should be removed when the limit is reached. Extra words follow.`;
   const cleaned = cleanSpeechText(text, 80);
