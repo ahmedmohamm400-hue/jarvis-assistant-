@@ -54,7 +54,7 @@ import {
 } from './backup-utils.js';
 import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js';
 import { isResearchRequest } from './research-utils.js';
-import { renderMarkdown } from './markdown-utils.js';
+import { copyHudCode, renderMarkdown } from './markdown-utils.js';
 import {
   computeRmsAmplitude,
   createMicAudioMonitor,
@@ -167,6 +167,8 @@ const state = {
 
 let speakReplies = storage.get('speakReplies', true) !== false;
 let lastReply = '';
+let lastChatPrompt = '';
+let lastTurnFailed = false;
 let chatPending = false;
 let conversationHistory = cleanConversationHistory(storage.get('conversationHistory', []));
 let savedConversation = [];
@@ -924,6 +926,30 @@ function renderResponse(message, sources = []) {
     });
     element.append(block);
   }
+  syncResponseActions();
+}
+
+function currentCopyableReply() {
+  return String(lastReply || '').trim();
+}
+
+function syncResponseActions() {
+  const copy = $('response-copy');
+  const retry = $('response-retry');
+  const strip = $('response-actions');
+  const busy = chatPending || chatStreamActive;
+  const canCopy = Boolean(currentCopyableReply()) && !busy;
+  const canRetry = lastTurnFailed && Boolean(lastChatPrompt) && !busy;
+  if (copy) {
+    copy.hidden = !canCopy;
+    copy.disabled = !canCopy;
+    if (copy.textContent !== 'Copied' && copy.textContent !== 'Copy failed') copy.textContent = 'Copy';
+  }
+  if (retry) {
+    retry.hidden = !canRetry;
+    retry.disabled = !canRetry;
+  }
+  if (strip) strip.hidden = !(canCopy || canRetry);
 }
 
 function speechSynthesisAvailable() {
@@ -1405,6 +1431,7 @@ function respond(message, options = {}) {
   lastReply = text;
   streamedReplyText = '';
   renderResponse(text, options.sources);
+  syncResponseActions();
   if (speakReplies && options.speak !== false) return speak(text);
   if (!options.preserveMode) {
     setAssistantMode('responding');
@@ -1676,6 +1703,7 @@ function setChatBusy(busy) {
     mic.disabled = chatPending && !voiceSessionActive && !speechOutputActive;
     mic.setAttribute('aria-busy', String(chatPending));
   }
+  syncResponseActions();
 }
 
 async function pumpStreamingSpeech() {
@@ -1843,6 +1871,8 @@ async function talk(message) {
     return;
   }
 
+  lastChatPrompt = prompt;
+  lastTurnFailed = false;
   setChatBusy(true);
   const researchRequested = isResearchRequest(prompt);
   setAssistantMode(
@@ -1978,6 +2008,8 @@ async function talk(message) {
       else respond(finalReply, { sources: data.sources });
     } else if (voiceSessionActive) await respond(finalReply, { sources: data.sources });
     else respond(finalReply, { sources: data.sources });
+    lastTurnFailed = !reply;
+    syncResponseActions();
   } catch (error) {
     if (turn !== chatTurnGeneration) return;
     cancelStreamingRender();
@@ -1985,10 +2017,12 @@ async function talk(message) {
     setStreamingCursor(false);
     if (error?.name === 'AbortError') {
       if (chatAbortReason === 'barge-in') return;
+      lastTurnFailed = true;
       if (voiceSessionActive) await respond('The request took too long and was stopped. Please try again.');
       else respond('The request took too long and was stopped. Please try again.');
     } else {
       console.error('J.A.R.V.I.S. chat request failed.', error);
+      lastTurnFailed = true;
       const failureReply = `I’m afraid I could not reach the chat service. ${error?.message || 'Check your connection and try again.'}`;
       if (voiceSessionActive) await respond(failureReply);
       else respond(failureReply);
@@ -1997,6 +2031,7 @@ async function talk(message) {
         returnToIdle(3_500);
       }
     }
+    syncResponseActions();
   } finally {
     window.clearTimeout(timeout);
     if (turn === chatTurnGeneration) {
@@ -2441,6 +2476,19 @@ bind('speak-last', 'click', () => {
   }
   void unlockSpeechAudio();
   void speak(lastReply, { force: true });
+});
+
+bind('response-copy', 'click', () => {
+  const text = currentCopyableReply();
+  const button = $('response-copy');
+  if (!text || !button || button.disabled) return;
+  void copyHudCode(text, button);
+});
+
+bind('response-retry', 'click', () => {
+  if (!lastTurnFailed || !lastChatPrompt || chatPending || chatStreamActive) return;
+  void unlockSpeechAudio();
+  void talk(lastChatPrompt);
 });
 
 function updateVoiceButton() {

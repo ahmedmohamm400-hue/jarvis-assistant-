@@ -4,9 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#07111e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="J.A.R.V.I.S. — a personal intelligence and productivity command centre.">
   <meta name="color-scheme" content="dark light">
   <title>J.A.R.V.I.S. — Personal Intelligence</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/arc-reactor.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -82,6 +87,10 @@
             <div class="assistant-copy">
               <div id="conversation-log" class="conversation-log" hidden aria-label="Saved conversation"></div>
               <div class="response-shell"><div id="response" class="response" aria-live="polite">All systems are ready. What would you like me to do?</div></div>
+              <div class="response-actions" id="response-actions" hidden>
+                <button type="button" id="response-copy" class="response-action" hidden disabled aria-label="Copy reply">Copy</button>
+                <button type="button" id="response-retry" class="response-action" hidden disabled aria-label="Retry last message">Retry</button>
+              </div>
               <p id="assistant-activity" class="assistant-activity" aria-live="polite">SYSTEM IDLE · STANDING BY</p>
               <p id="chat-usage" class="chat-usage" role="status" aria-live="polite" hidden></p>
             </div>
