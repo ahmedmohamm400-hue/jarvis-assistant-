@@ -92,8 +92,11 @@ test("canvas orb hides leftover plasma and draws a JARVIS HUD", () => {
   assert.match(orb, /attributeFilter: \['data-mode'\]/);
   assert.match(orb, /window\.addEventListener\('resize', handleViewportChange\)/);
   assert.match(orb, /new ResizeObserver\(handleViewportChange\)/);
+  assert.match(orb, /new IntersectionObserver\(handleOrbIntersection/);
   assert.match(orb, /function syncCanvasMetrics\(/);
   assert.match(orb, /cachedWidth/);
+  assert.match(orb, /if \(!cachedWidth\) return;/);
+  assert.match(orb, /!orbIntersecting/);
   assert.match(orb, /cachedHeight/);
   assert.match(orb, /cachedDpr/);
   assert.doesNotMatch(orb, /const size = canvas\.clientWidth/);
@@ -134,4 +137,19 @@ test("short phones keep markdown replies scrollable inside the response shell", 
 
 test("desktop sidebar can scroll so appearance controls stay reachable", () => {
   assert.match(css, /\.sidebar\{max-height:100dvh;overflow-y:auto;overscroll-behavior:contain\}/);
+});
+
+test("small-phone navigation keeps every drawer section reachable", () => {
+  assert.doesNotMatch(css, /\.nav-link:nth-child\(n\+7\)\{display:none\}/);
+  assert.match(css, /@media\(max-width:980px\)\{[\s\S]*\.sidebar \.nav-link\{display:flex/);
+  for (const href of ["#journal-module", "#goals-module", "#habits-module", "#finance-module", "#command-library", "#data-tools"]) {
+    assert.match(html, new RegExp(`href="${href}"`));
+  }
+});
+
+test("mobile form controls stay at 16px so iOS Safari does not auto-zoom", () => {
+  assert.match(
+    css,
+    /@media \(max-width: 760px\) \{\s*\.chat-form input, \.login-form input, \.module input, \.module textarea, \.module select, \.library-search input, \.library-controls select \{ font-size: 16px; \}/
+  );
 });

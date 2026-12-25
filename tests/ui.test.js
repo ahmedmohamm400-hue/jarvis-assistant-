@@ -363,6 +363,8 @@ test("orb animation respects reduced-motion preferences", () => {
   assert.match(orb, /visibilitychange/);
   assert.match(orb, /const ease = still\.matches \? 1 : Math\.min\(1, dt \* 5\)/);
   assert.match(orb, /window\.addEventListener\('resize', handleViewportChange\)/);
+  assert.match(orb, /IntersectionObserver/);
+  assert.match(orb, /if \(!cachedWidth\) return;/);
 });
 
 test("backup restore clears existing keys and checks every storage write", () => {

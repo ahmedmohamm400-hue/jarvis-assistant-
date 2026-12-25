@@ -123,6 +123,10 @@ if (host) {
     let cachedWidth = 0;
     let cachedHeight = 0;
     let cachedDpr = 1;
+    let orbIntersecting = true;
+    let orbDestroyed = false;
+    let resizeObserver = null;
+    let intersectionObserver = null;
     const PARTICLE_BUCKETS = 6;
     const particleBuckets = Array.from({ length: PARTICLE_BUCKETS }, () => []);
 
@@ -444,10 +448,15 @@ if (host) {
       frame = 0;
     }
 
+    function orbLoopPaused() {
+      return orbDestroyed || document.hidden || still.matches || !cachedWidth || !orbIntersecting;
+    }
+
     function loop(now) {
       frame = 0;
-      if (document.hidden || still.matches) {
-        draw(now);
+      if (orbDestroyed) return;
+      if (orbLoopPaused()) {
+        if (cachedWidth && !document.hidden) draw(now);
         return;
       }
       draw(now);
@@ -455,9 +464,12 @@ if (host) {
     }
 
     function startLoop() {
+      if (orbDestroyed) return;
       stopLoop();
+      syncCanvasMetrics();
       last = performance.now();
-      if (document.hidden) {
+      if (!cachedWidth) return;
+      if (document.hidden || !orbIntersecting) {
         draw(last);
         return;
       }
@@ -470,23 +482,52 @@ if (host) {
     }
 
     function handleViewportChange() {
+      if (orbDestroyed) return;
       syncCanvasMetrics();
       startLoop();
     }
 
+    function handleOrbIntersection(entries) {
+      if (orbDestroyed) return;
+      const entry = entries[entries.length - 1];
+      orbIntersecting = Boolean(entry && entry.isIntersecting);
+      startLoop();
+    }
+
+    function destroyOrbLoop() {
+      if (orbDestroyed) return;
+      orbDestroyed = true;
+      stopLoop();
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+      themeObserver.disconnect();
+      modeObserver.disconnect();
+      document.removeEventListener('visibilitychange', startLoop);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('pagehide', destroyOrbLoop);
+      if (typeof still.removeEventListener === 'function') still.removeEventListener('change', startLoop);
+      else if (typeof still.removeListener === 'function') still.removeListener(startLoop);
+    }
+
     document.addEventListener('visibilitychange', startLoop);
     if (typeof ResizeObserver === 'function') {
-      const resizeObserver = new ResizeObserver(handleViewportChange);
+      resizeObserver = new ResizeObserver(handleViewportChange);
       resizeObserver.observe(host);
       resizeObserver.observe(canvas);
     }
+    if (typeof IntersectionObserver === 'function') {
+      intersectionObserver = new IntersectionObserver(handleOrbIntersection, { threshold: 0 });
+      intersectionObserver.observe(host);
+    }
     window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('pagehide', destroyOrbLoop);
     if (typeof still.addEventListener === 'function') still.addEventListener('change', startLoop);
     else if (typeof still.addListener === 'function') still.addListener(startLoop);
     const themeObserver = new MutationObserver(startLoop);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     const modeObserver = new MutationObserver(startLoop);
     modeObserver.observe(host, { attributes: true, attributeFilter: ['data-mode'] });
+    host.destroyOrbLoop = destroyOrbLoop;
     syncCanvasMetrics();
     startLoop();
   }
