@@ -14,6 +14,7 @@ function fail(error, status) {
 
 // Counts characters before calling Google, so the free allowance cannot be overrun.
 async function reserveCharacters(db, count) {
+  if (!db) return false;
   await db.prepare('CREATE TABLE IF NOT EXISTS tts_usage (month TEXT PRIMARY KEY, chars INTEGER NOT NULL)').run();
   const row = await db.prepare(
     `INSERT INTO tts_usage (month, chars) VALUES (strftime('%Y-%m', 'now'), ?)
@@ -27,7 +28,12 @@ async function reserveCharacters(db, count) {
 export async function onRequestPost({ request, env = {} }) {
   if (request.headers.get('Origin') !== new URL(request.url).origin) return fail('Forbidden.', 403);
   if (!env.GOOGLE_TTS_API_KEY) return fail('Cloud voice is not configured.', 503);
-  if ((await getRateLimitStatus({ request, env }, 'tts', 60)) !== 'ok') return fail('Voice is busy.', 429);
+
+  const rateStatus = await getRateLimitStatus({ request, env }, 'tts', 60);
+  if (rateStatus === 'unavailable') return fail('Voice is unavailable.', 503);
+  if (rateStatus !== 'ok') return fail('Voice is busy.', 429);
+
+  let text = '';
   try {
     if (isAuthRequired(env)) {
       const key = await loginLockoutKey(request);
@@ -37,10 +43,23 @@ export async function onRequestPost({ request, env = {} }) {
       if (!valid) return fail('Authentication failed.', 401);
     }
     const body = await request.json().catch(() => null);
-    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (!text || text.length > TTS_MAX_CHARS) return fail('Invalid text.', 400);
-    if (!(await reserveCharacters(env.JARVIS_DB, text.length))) return fail('Monthly voice limit reached.', 429);
 
+    // Missing D1 or a failed reservation must never call Google.
+    if (!env.JARVIS_DB) return fail('Monthly voice limit reached.', 429);
+    let reserved = false;
+    try {
+      reserved = await reserveCharacters(env.JARVIS_DB, text.length);
+    } catch {
+      return fail('Monthly voice limit reached.', 429);
+    }
+    if (!reserved) return fail('Monthly voice limit reached.', 429);
+  } catch {
+    return fail('Voice is unavailable.', 503);
+  }
+
+  try {
     const response = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': env.GOOGLE_TTS_API_KEY },
@@ -52,8 +71,11 @@ export async function onRequestPost({ request, env = {} }) {
       signal: AbortSignal.timeout(8_000)
     });
     if (!response.ok) return fail('Cloud voice failed.', 502);
-    const { audioContent } = await response.json();
+    const payload = await response.json();
+    const audioContent = typeof payload?.audioContent === 'string' ? payload.audioContent : '';
+    if (!audioContent) return fail('Cloud voice failed.', 502);
     const audio = Uint8Array.from(atob(audioContent), (char) => char.charCodeAt(0));
+    if (!audio.length) return fail('Cloud voice failed.', 502);
     return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
   } catch {
     return fail('Cloud voice failed.', 502);

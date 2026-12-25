@@ -56,7 +56,9 @@ import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js
 import { isResearchRequest } from './research-utils.js';
 import { renderMarkdown } from './markdown-utils.js';
 import {
+  computeRmsAmplitude,
   createMicAudioMonitor,
+  normalizeRmsAmplitude,
   prefersReducedMotion,
   speechBoundaryPulseStrength
 } from './orb-audio.js';
@@ -865,14 +867,65 @@ function speechSynthesisAvailable() {
 let cloudAudioContext = null;
 let cloudAudioSource = null;
 let cloudVoiceOff = false;
+let cloudTtsAbort = null;
+let cloudAudioFrame = 0;
+
+function stopCloudAudioAnalyser() {
+  if (cloudAudioFrame) {
+    window.cancelAnimationFrame(cloudAudioFrame);
+    cloudAudioFrame = 0;
+  }
+}
+
+function startCloudAudioAnalyser(analyser, generation) {
+  stopCloudAudioAnalyser();
+  if (!analyser || !audioReactiveMotionAllowed()) return;
+  const samples = new Uint8Array(analyser.fftSize || 256);
+  const tick = () => {
+    if (generation !== speechGeneration) return;
+    try {
+      analyser.getByteTimeDomainData(samples);
+      setAudioLevel(normalizeRmsAmplitude(computeRmsAmplitude(samples)));
+    } catch {
+      // Live analyser reads must never interrupt spoken playback.
+    }
+    cloudAudioFrame = window.requestAnimationFrame(tick);
+  };
+  cloudAudioFrame = window.requestAnimationFrame(tick);
+}
+
+function stopCloudPlayback() {
+  if (cloudTtsAbort) {
+    try {
+      cloudTtsAbort.abort();
+    } catch {
+      // Aborting an already-settled fetch must never throw into barge-in.
+    }
+    cloudTtsAbort = null;
+  }
+  try {
+    cloudAudioSource?.stop();
+  } catch {
+    // Stopping an already-ended AudioBufferSourceNode can throw.
+  }
+  cloudAudioSource = null;
+  stopCloudAudioAnalyser();
+}
 
 // Returns null when the browser voice should be used instead.
 async function playCloudChunk(chunk, generation) {
   if (cloudVoiceOff || !cloudAudioContext || !String(voiceLanguage || 'en').startsWith('en')) return null;
+  const controller = new AbortController();
+  cloudTtsAbort = controller;
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (loginPassword) headers.Authorization = `Bearer ${loginPassword}`;
-    const response = await fetch('/api/tts', { method: 'POST', headers, body: JSON.stringify({ text: chunk }) });
+    const response = await fetch('/api/tts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: chunk }),
+      signal: controller.signal
+    });
     if (response.status === 503) cloudVoiceOff = true;
     if (!response.ok) return null;
     const buffer = await cloudAudioContext.decodeAudioData(await response.arrayBuffer());
@@ -882,16 +935,37 @@ async function playCloudChunk(chunk, generation) {
     return await new Promise((resolve) => {
       const source = cloudAudioContext.createBufferSource();
       source.buffer = buffer;
-      source.connect(cloudAudioContext.destination);
-      source.onended = () => resolve({ played: generation === speechGeneration, error: '' });
+      let analyser = null;
+      try {
+        analyser = cloudAudioContext.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        analyser.connect(cloudAudioContext.destination);
+      } catch {
+        analyser = null;
+        source.connect(cloudAudioContext.destination);
+      }
+      const finish = (played, error = '') => {
+        stopCloudAudioAnalyser();
+        resetSpeechBoundaryPulse();
+        if (cloudAudioSource === source) cloudAudioSource = null;
+        resolve({ played, error });
+      };
+      source.onended = () => finish(generation === speechGeneration, generation === speechGeneration ? '' : 'canceled');
       cloudAudioSource = source;
       setAssistantMode('speaking');
       scheduleSpeechInterruptionListener();
+      startCloudAudioAnalyser(analyser, generation);
       source.start();
     });
   } catch (error) {
+    if (error?.name === 'AbortError' || generation !== speechGeneration) {
+      return { played: false, error: 'canceled' };
+    }
     console.warn('Cloud voice unavailable.', error);
     return null;
+  } finally {
+    if (cloudTtsAbort === controller) cloudTtsAbort = null;
   }
 }
 
@@ -1215,8 +1289,7 @@ function cancelSpeechPlayback() {
   notifyStreamingSpeechWaiters();
   stopSpeechInterruptionListener();
   resetSpeechBoundaryPulse();
-  cloudAudioSource?.stop();
-  cloudAudioSource = null;
+  stopCloudPlayback();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
 }
