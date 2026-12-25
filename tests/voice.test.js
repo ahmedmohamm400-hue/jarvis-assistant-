@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import {
   chunkSpeechText,
   cleanSpeechText,
@@ -445,7 +446,8 @@ test("cloud playback resumes AudioContext and confirms it is running before call
   assert.ok(resumeAt >= 0, "playCloudChunk must resume the cloud AudioContext");
   assert.ok(fetchAt > resumeAt, "the /api/tts fetch must happen after the running-state check");
   assert.ok(prefetchAt > resumeAt, "prefetched audio must also wait until AudioContext is running");
-  assert.match(mainJs, /async function resumeCloudAudioContext\(\) \{[\s\S]*await context\.resume\(\);[\s\S]*return context\.state === 'running';/);
+  assert.match(mainJs, /async function resumeCloudAudioContext\(\) \{[\s\S]*Promise\.race\([\s\S]*context\.resume\(\)[\s\S]*CLOUD_AUDIO_RESUME_TIMEOUT_MS[\s\S]*window\.clearTimeout\(resumeTimer\)[\s\S]*return context\.state === 'running';/);
+  assert.match(mainJs, /const CLOUD_AUDIO_RESUME_TIMEOUT_MS = 700;/);
   assert.match(player, /if \(!\(await resumeCloudAudioContext\(\)\)\) return null;/);
 });
 
@@ -495,7 +497,7 @@ test("HUD readout shows Neural2-B for cloud playback and the browser voice on fa
   assert.match(indexHtml, /id="voice-readout"/);
   assert.match(mainJs, /const CLOUD_VOICE_READOUT = 'NEURAL2-B \(CLOUD\)'/);
   const readout = mainJs.slice(mainJs.indexOf("function updateVoiceReadout("), mainJs.indexOf("function syncVoiceControls("));
-  assert.match(readout, /if \(cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive\(\) && english\) \{\s+setText\('voice-readout', `VOICE · \$\{CLOUD_VOICE_READOUT\}`\);/);
+  assert.match(readout, /if \(cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive\(\) && !cloudVoiceUsesBrowserSelection\(\) && english\) \{\s+setText\('voice-readout', `VOICE · \$\{CLOUD_VOICE_READOUT\}`\);/);
   assert.match(readout, /resolved\?\.name \|\| \(english \? \(voiceName \|\| 'AUTO'\) : 'AUTO'\)/);
   const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
   assert.match(player, /cloudVoiceHudActive = true;\s+updateVoiceReadout\(\);/);
@@ -523,4 +525,249 @@ test("reduced-motion and cloud chunk cleanup stop the analyser and disconnect au
   assert.match(finish, /stopCloudAudioAnalyser\(\)/);
   assert.match(finish, /source\.disconnect\(\)/);
   assert.match(finish, /analyser\?\.disconnect\(\)/);
+});
+
+function createTimerHarness() {
+  const timers = new Map();
+  let nextId = 1;
+  return {
+    timers,
+    setTimeout(callback, ms) {
+      const id = nextId;
+      nextId += 1;
+      timers.set(id, { callback, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    fire(ms) {
+      const due = [...timers.entries()].filter(([, timer]) => timer.ms === ms);
+      for (const [id, timer] of due) {
+        timers.delete(id);
+        timer.callback();
+      }
+      return due.length;
+    }
+  };
+}
+
+test("hanging AudioContext.resume times out, clears the timer, and falls back to browser speech", async () => {
+  const resumeStart = mainJs.indexOf("function ensureCloudAudioContext(");
+  const resumeEnd = mainJs.indexOf("function abortCloudPrefetch(");
+  const speakStart = mainJs.indexOf("function speechSynthesisBusy(");
+  const speakEnd = mainJs.indexOf("function waitForSpeechPause(");
+  const chunkStart = mainJs.indexOf("async function playSpeechChunk(");
+  const chunkEnd = mainJs.indexOf("async function playSpeech(");
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart);
+  assert.ok(speakStart >= 0 && speakEnd > speakStart);
+  assert.ok(chunkStart >= 0 && chunkEnd > chunkStart);
+
+  const clock = createTimerHarness();
+  const spoken = [];
+  let resumeCalls = 0;
+  let cloudFetchCalls = 0;
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text;
+    }
+  }
+  class HangingAudioContext {
+    constructor() {
+      this.state = "suspended";
+    }
+    resume() {
+      resumeCalls += 1;
+      return new Promise(() => {});
+    }
+  }
+  const window = {
+    AudioContext: HangingAudioContext,
+    SpeechSynthesisUtterance: FakeUtterance,
+    speechSynthesis: {
+      speaking: false,
+      pending: false,
+      paused: false,
+      speak(utterance) {
+        spoken.push(utterance);
+        this.speaking = true;
+      },
+      resume() {},
+      cancel() {
+        this.speaking = false;
+        this.pending = false;
+      }
+    },
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout
+  };
+  const context = {
+    window,
+    SpeechSynthesisUtterance: FakeUtterance,
+    CLOUD_AUDIO_RESUME_TIMEOUT_MS: 700,
+    cloudAudioContext: null,
+    cloudFetchCalls: 0,
+    voiceName: "",
+    activeSpeechUtterance: null,
+    speechGeneration: 1,
+    voiceLanguage: "en-GB",
+    speechRate: 0.93,
+    speechPitch: 0.88,
+    speechSynthesisAvailable: () => true,
+    cloudVoiceHudActive: false,
+    updateVoiceReadout() {},
+    attachSpeechBoundaryPulse() {},
+    resetSpeechBoundaryPulse() {},
+    setAssistantMode() {},
+    scheduleSpeechInterruptionListener() {},
+    speechChunkWatchdogMs,
+    loadSpeechVoices: async () => [],
+    resolveSpeechVoice: () => ({ name: "Daniel", lang: "en-GB" })
+  };
+  vm.runInNewContext(
+    `${mainJs.slice(resumeStart, resumeEnd)}
+     async function playCloudChunk() {
+       if (!(await resumeCloudAudioContext())) return null;
+       cloudFetchCalls += 1;
+       return { played: true, error: "" };
+     }
+     ${mainJs.slice(speakStart, speakEnd)}
+     ${mainJs.slice(chunkStart, chunkEnd)}
+     this.resumeCloudAudioContext = resumeCloudAudioContext;
+     this.playSpeechChunk = playSpeechChunk;
+     this.readContextState = () => cloudAudioContext?.state || null;`,
+    context
+  );
+
+  const playback = context.playSpeechChunk("Good evening, Sir.", 1, { name: "Daniel", lang: "en-GB" });
+  for (let attempt = 0; attempt < 20 && resumeCalls === 0; attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(resumeCalls, 1, "cloud playback must attempt AudioContext.resume()");
+  assert.equal(context.cloudFetchCalls, 0, "a hanging resume must not reach /api/tts");
+  assert.equal(spoken.length, 0, "browser fallback must wait until resume times out");
+  assert.equal(clock.fire(700), 1, "the 700 ms resume timeout must be armed");
+  for (let attempt = 0; attempt < 20 && spoken.length === 0; attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(context.cloudFetchCalls, 0, "timed-out resume must skip Cloud TTS");
+  assert.equal(spoken.length, 1, "playSpeechChunk must fall back to browser speech after the resume timeout");
+  assert.equal([...clock.timers.values()].some((timer) => timer.ms === 700), false, "the resume timeout must be cleared after it fires");
+  spoken[0].onend();
+  const outcome = await playback;
+  assert.equal(outcome.played, true);
+});
+
+test("a settled AudioContext.resume clears the timeout instead of falling back", async () => {
+  const resumeStart = mainJs.indexOf("function ensureCloudAudioContext(");
+  const resumeEnd = mainJs.indexOf("function abortCloudPrefetch(");
+  const clock = createTimerHarness();
+  let resumeCalls = 0;
+  class SettlingAudioContext {
+    constructor() {
+      this.state = "suspended";
+    }
+    resume() {
+      resumeCalls += 1;
+      this.state = "running";
+      return Promise.resolve();
+    }
+  }
+  const context = {
+    window: {
+      AudioContext: SettlingAudioContext,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout
+    },
+    CLOUD_AUDIO_RESUME_TIMEOUT_MS: 700,
+    cloudAudioContext: null,
+    voiceName: ""
+  };
+  vm.runInNewContext(
+    `${mainJs.slice(resumeStart, resumeEnd)}
+     this.resumeCloudAudioContext = resumeCloudAudioContext;`,
+    context
+  );
+  const resumed = await context.resumeCloudAudioContext();
+  assert.equal(resumeCalls, 1);
+  assert.equal(resumed, true);
+  assert.equal(clock.timers.size, 0, "a settled resume must clear the timeout");
+});
+
+test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural2-B HUD", async () => {
+  assert.match(mainJs, /function cloudVoiceUsesBrowserSelection\(\) \{\s+return Boolean\(String\(voiceName \|\| ''\)\.trim\(\)\);/);
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  assert.match(player, /cloudVoiceUsesBrowserSelection\(\)/);
+  assert.match(mainJs, /function canPrefetchCloudChunk\(\) \{[\s\S]*!cloudVoiceUsesBrowserSelection\(\)/);
+
+  const helperStart = mainJs.indexOf("function cloudVoiceUsesBrowserSelection(");
+  const helperEnd = mainJs.indexOf("async function resumeCloudAudioContext(");
+  const prefetchStart = mainJs.indexOf("function canPrefetchCloudChunk(");
+  const prefetchEnd = mainJs.indexOf("function prefetchCloudChunk(");
+  const playStart = mainJs.indexOf("async function playCloudChunk(");
+  const playEnd = mainJs.indexOf("function unlockSpeechAudio(");
+  const readoutStart = mainJs.indexOf("function updateVoiceReadout(");
+  const readoutEnd = mainJs.indexOf("function syncVoiceControls(");
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  assert.ok(prefetchStart >= 0 && prefetchEnd > prefetchStart);
+  assert.ok(playStart >= 0 && playEnd > playStart);
+  assert.ok(readoutStart >= 0 && readoutEnd > readoutStart);
+
+  const readout = { text: "" };
+  let resumeCalls = 0;
+  let fetchCalls = 0;
+  const context = {
+    voiceName: "Daniel",
+    voiceLanguage: "en-GB",
+    cloudVoiceOff: false,
+    cloudVoiceHudActive: true,
+    cloudAudioContext: { state: "running" },
+    cachedSpeechVoices: [{ name: "Daniel", lang: "en-GB" }],
+    CLOUD_VOICE_READOUT: "NEURAL2-B (CLOUD)",
+    cloudVoiceCooldownActive: () => false,
+    resumeCloudAudioContext: async () => {
+      resumeCalls += 1;
+      return true;
+    },
+    AbortController,
+    cloudTtsAbort: null,
+    takePrefetchedCloudAudio: async () => {
+      fetchCalls += 1;
+      return undefined;
+    },
+    fetchCloudTtsAudio: async () => {
+      fetchCalls += 1;
+      return null;
+    },
+    resolveSpeechVoice: (voices) => (Array.isArray(voices) ? voices[0] : null),
+    setText(id, value) {
+      if (id === "voice-readout") readout.text = value;
+    }
+  };
+  vm.runInNewContext(
+    `${mainJs.slice(helperStart, helperEnd)}
+     ${mainJs.slice(prefetchStart, prefetchEnd)}
+     ${mainJs.slice(playStart, playEnd)}
+     ${mainJs.slice(readoutStart, readoutEnd)}
+     this.playCloudChunk = playCloudChunk;
+     this.canPrefetchCloudChunk = canPrefetchCloudChunk;
+     this.updateVoiceReadout = updateVoiceReadout;`,
+    context
+  );
+
+  assert.equal(context.canPrefetchCloudChunk(), false, "explicit voiceName must skip Cloud prefetch");
+  assert.equal(await context.playCloudChunk("Good evening, Sir.", 1), null, "explicit voiceName must skip Cloud TTS");
+  assert.equal(resumeCalls, 0);
+  assert.equal(fetchCalls, 0);
+  context.updateVoiceReadout({ name: "Daniel", lang: "en-GB" });
+  assert.equal(readout.text, "VOICE · Daniel");
+
+  context.voiceName = "";
+  context.cloudVoiceHudActive = true;
+  assert.equal(context.canPrefetchCloudChunk(), true, "Auto must keep Cloud prefetch eligible");
+  assert.equal(await context.playCloudChunk("Good evening, Sir.", 1), null);
+  assert.equal(resumeCalls, 1, "Auto must still resume AudioContext for Cloud Neural2-B");
+  assert.equal(fetchCalls, 2, "Auto must still prefetch/fetch Cloud Neural2-B audio");
+  context.updateVoiceReadout();
+  assert.equal(readout.text, "VOICE · NEURAL2-B (CLOUD)");
 });
