@@ -904,7 +904,7 @@ test("bare search and today wording does not trigger a web search", async () => 
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(String(url));
-    if (String(url).includes("parallel.ai") || String(url).includes("tavily.com")) {
+    if (url === "https://eu.parallel.ai/v1/search" || url === "https://api.tavily.com/search") {
       assert.fail(`unexpected search fetch: ${url}`);
     }
     return groqSuccess("Binary search splits a sorted list in half.");

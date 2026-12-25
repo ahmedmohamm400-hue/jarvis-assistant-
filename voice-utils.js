@@ -447,9 +447,13 @@ export function extractCompletedSentences(buffer, options = {}) {
 }
 
 function trailingIncompleteFence(text) {
-  const match = String(text ?? '').match(/`+$/);
-  if (!match || match[0].length >= 3) return '';
-  return match[0];
+  const str = String(text ?? '');
+  let count = 0;
+  for (let index = str.length - 1; index >= 0 && str[index] === '`'; index -= 1) {
+    count += 1;
+  }
+  if (count === 0 || count >= 3) return '';
+  return str.slice(str.length - count);
 }
 
 function consumeFenceMarker(text, index) {
