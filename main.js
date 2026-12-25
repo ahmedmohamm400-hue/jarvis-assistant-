@@ -182,6 +182,7 @@ let speechVoicesListenerBound = false;
 let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
+let activeSpeechUtterance = null;
 let loginPassword = '';
 let chatAuthRequired = null;
 let recognition = null;
@@ -1179,6 +1180,7 @@ function speechSynthesisBusy() {
 
 function speakUtterance(utterance) {
   if (speechSynthesisBusy()) window.speechSynthesis.cancel();
+  if (window.speechSynthesis.paused) window.speechSynthesis.resume();
   window.speechSynthesis.speak(utterance);
 }
 
@@ -1446,6 +1448,7 @@ function cancelSpeechPlayback() {
   stopSpeechInterruptionListener();
   resetSpeechBoundaryPulse();
   stopCloudPlayback();
+  activeSpeechUtterance = null;
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
 }
@@ -1506,6 +1509,7 @@ async function playSpeechChunk(chunk, generation, voice, nextChunk = '') {
   updateVoiceReadout(voice);
   return new Promise((resolve) => {
     const utterance = new SpeechSynthesisUtterance(chunk);
+    activeSpeechUtterance = utterance;
     if (voice) utterance.voice = voice;
     utterance.lang = voiceLanguage || voice?.lang || 'en-GB';
     utterance.rate = speechRate;
@@ -1517,6 +1521,7 @@ async function playSpeechChunk(chunk, generation, voice, nextChunk = '') {
     const finish = (played, error = '') => {
       if (settled) return;
       settled = true;
+      if (activeSpeechUtterance === utterance) activeSpeechUtterance = null;
       if (watchdog !== null) window.clearTimeout(watchdog);
       resetSpeechBoundaryPulse();
       resolve({
@@ -3078,7 +3083,11 @@ document.addEventListener('keydown', (event) => {
     }
   }
 });
+let lastViewportWidth = window.innerWidth;
 window.addEventListener('resize', () => {
+  const viewportWidth = window.innerWidth;
+  if (viewportWidth === lastViewportWidth) return;
+  lastViewportWidth = viewportWidth;
   setMobileView(document.body.dataset.mobileView || 'command-centre');
   const focusInSidebar = sidebar?.contains(document.activeElement) === true;
   setMobileNavigation(false, false);
