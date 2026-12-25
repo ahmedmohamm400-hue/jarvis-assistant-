@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  COPY_FEEDBACK_MS,
   copyHudCode,
   parseMarkdown,
   renderMarkdown,
@@ -208,6 +209,28 @@ test("copyHudCode reports clipboard failure without throwing", async () => {
   });
   assert.equal(ok, false);
   assert.equal(button.textContent, "Copy failed");
+});
+
+test("copyHudCode resets Copy failed after the feedback delay", async () => {
+  const button = { textContent: "Copy" };
+  const scheduled = [];
+  const ok = await copyHudCode("abc", button, {
+    clipboard: {
+      async writeText() {
+        throw new Error("denied");
+      }
+    },
+    setTimeout(callback, delay) {
+      scheduled.push({ callback, delay });
+    },
+    feedbackMs: COPY_FEEDBACK_MS
+  });
+  assert.equal(ok, false);
+  assert.equal(button.textContent, "Copy failed");
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].delay, COPY_FEEDBACK_MS);
+  scheduled[0].callback();
+  assert.equal(button.textContent, "Copy");
 });
 
 test("keeps spaced asterisk multiplication as plain text", () => {

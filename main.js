@@ -683,10 +683,13 @@ async function clearSavedConversation({ confirmMessage, successMessage, resetRea
         savedConversation = [];
         storage.set('conversationHistory', []);
         renderConversationLog([]);
+        lastChatPrompt = '';
+        lastTurnFailed = false;
         if (resetReadyState) {
           lastReply = '';
           renderResponse('All systems are ready. What would you like me to do?');
         }
+        syncResponseActions();
       }
     });
   } catch (error) {
@@ -1980,14 +1983,16 @@ async function talk(message) {
     const reply = typeof data.reply === 'string' ? data.reply.trim() : streamedReplyText.trim();
     const finalReply = reply || 'I received an empty response from the chat service. Please try again.';
     updateTokenUsage(data.usage);
-    conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
-    storage.set('conversationHistory', conversationHistory);
-    savedConversation = capSavedConversation([
-      ...savedConversation,
-      { role: 'user', content: prompt },
-      { role: 'assistant', content: finalReply, sources: data.sources }
-    ]);
-    renderConversationLog(savedConversation);
+    if (reply) {
+      conversationHistory = appendConversationTurn(conversationHistory, prompt, finalReply);
+      storage.set('conversationHistory', conversationHistory);
+      savedConversation = capSavedConversation([
+        ...savedConversation,
+        { role: 'user', content: prompt },
+        { role: 'assistant', content: finalReply, sources: data.sources }
+      ]);
+      renderConversationLog(savedConversation);
+    }
     if (mediaType === 'text/event-stream') {
       lastReply = finalReply;
       streamedReplyText = '';
