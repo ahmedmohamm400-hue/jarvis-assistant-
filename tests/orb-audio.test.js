@@ -96,6 +96,14 @@ test("prefers-reduced-motion suppresses audio-reactive motion", () => {
   assert.match(main, /handleReducedMotionChange/);
 });
 
+test("orb researching and thinking telemetry respects reduced motion", () => {
+  assert.match(orb, /drawResearchRadar/);
+  assert.match(orb, /drawThinkingPulses/);
+  assert.match(orb, /shouldAnimateHudTelemetry\(still\.matches\)/);
+  assert.match(orb, /const reduced = !shouldAnimateHudTelemetry\(still\.matches\)/);
+  assert.match(orb, /const t = reduced \? 0 : now \/ 1000/);
+});
+
 test("orb keeps the procedural waveform when live audio is absent", () => {
   assert.match(orb, /0\.28 \+ Math\.abs\(Math\.sin\(t \* \(mode === 'speaking' \? 9 : 6\) \+ i \* 0\.55\)\) \* 0\.72/);
   assert.match(orb, /if \(still\.matches\) wave = 0\.45;/);

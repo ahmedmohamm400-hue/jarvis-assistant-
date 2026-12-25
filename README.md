@@ -4,8 +4,8 @@ A responsive, local-first personal assistant dashboard for Cloudflare Pages.
 
 ## What is included
 
-- A responsive command-centre layout with an animated J.A.R.V.I.S. orb, accessible controls, reduced-motion support and dark/light appearance.
-- Assistant chat with Groq first, then Google Gemini's free tier, then Cloudflare Workers AI. Conversation context stays bounded and requests are validated on the server. The dashboard requests Server-Sent Events so tokens can render as they arrive; existing JSON callers still receive a standard non-streaming reply.
+- A responsive command-centre layout with an animated J.A.R.V.I.S. orb, accessible controls, reduced-motion support and dark/light appearance. While researching, the orb draws a HUD radar sweep; while thinking, it draws concentric pulse ticks. `prefers-reduced-motion: reduce` keeps that telemetry static.
+- Assistant chat with Groq first, then Google Gemini's free tier, then Cloudflare Workers AI. Conversation context stays bounded and requests are validated on the server. The dashboard requests Server-Sent Events so tokens can render as they arrive; existing JSON callers still receive a standard non-streaming reply. Streamed and final HUD replies render a safe Markdown subset (headings, emphasis, lists, links, and fenced code cards) with DOM nodes only.
 - Live web research through Parallel, with Tavily as the free-tier backup. Results return HTTPS source links.
 - Browser speech input and spoken replies through `window.speechSynthesis`. While listening, the HUD orb can follow live microphone amplitude through the built-in Web Audio API. Spoken replies pulse the orb on speech boundaries when the browser exposes them. If Web Audio, microphone monitoring, or `onboundary` is unavailable, the existing procedural listening and speaking animation stays in place. `prefers-reduced-motion: reduce` keeps the orb calm and skips the analyser.
 - Chat is open by default on production and preview. After a successful chat turn, the user message and assistant reply are saved in D1 so the conversation can be read later from another device.
