@@ -129,19 +129,41 @@ function normaliseSources(items, excerptFrom) {
   }).filter(Boolean);
 }
 
-async function fetchJson(url, options, timeoutMs, timeoutMessage) {
+function cancelledStreamError() {
+  const error = new Error("The chat stream was cancelled.");
+  error.name = "AbortError";
+  error.cancelled = true;
+  error.statusCode = 499;
+  return error;
+}
+
+function bindAbortSignal(signal, onAbort) {
+  if (!signal) return () => {};
+  if (signal.aborted) {
+    onAbort();
+    return () => {};
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}
+
+async function fetchJson(url, options, timeoutMs, timeoutMessage, signal) {
   if (timeoutMs < 1_000) throw timeoutError(timeoutMessage);
+  if (signal?.aborted) throw cancelledStreamError();
   const controller = new AbortController();
+  const unbind = bindAbortSignal(signal, () => controller.abort());
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     const data = await response.json().catch(() => ({}));
     return { response, data };
   } catch (error) {
+    if (signal?.aborted) throw cancelledStreamError();
     if (error?.name === "AbortError") throw timeoutError(timeoutMessage);
     throw error;
   } finally {
     clearTimeout(timer);
+    unbind();
   }
 }
 
@@ -313,7 +335,23 @@ function geminiReply(data) {
   return parts.map((part) => typeof part?.text === "string" ? part.text : "").join("").trim();
 }
 
-async function completeWithGemini({ env, systemPrompt, history, userContent, timeoutMs }) {
+function geminiRequestBody(systemPrompt, history, userContent) {
+  return JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: geminiContents(history, userContent),
+    generationConfig: { maxOutputTokens: MAX_COMPLETION_TOKENS }
+  });
+}
+
+function geminiUsage(data) {
+  return data?.usageMetadata ? cleanUsage({
+    promptTokens: data.usageMetadata.promptTokenCount,
+    completionTokens: data.usageMetadata.candidatesTokenCount,
+    totalTokens: data.usageMetadata.totalTokenCount
+  }) : null;
+}
+
+async function completeWithGemini({ env, systemPrompt, history, userContent, timeoutMs, signal }) {
   const { response, data } = await fetchJson(
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
     {
@@ -322,14 +360,11 @@ async function completeWithGemini({ env, systemPrompt, history, userContent, tim
         "Content-Type": "application/json",
         "x-goog-api-key": env.GEMINI_API_KEY
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: geminiContents(history, userContent),
-        generationConfig: { maxOutputTokens: MAX_COMPLETION_TOKENS }
-      })
+      body: geminiRequestBody(systemPrompt, history, userContent)
     },
     timeoutMs,
-    "The AI service took too long to respond. Please try again."
+    "The AI service took too long to respond. Please try again.",
+    signal
   );
   if (!response.ok) {
     throw providerError(response.status === 429
@@ -339,12 +374,7 @@ async function completeWithGemini({ env, systemPrompt, history, userContent, tim
   }
   const reply = geminiReply(data);
   if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
-  const usage = data.usageMetadata ? cleanUsage({
-    promptTokens: data.usageMetadata.promptTokenCount,
-    completionTokens: data.usageMetadata.candidatesTokenCount,
-    totalTokens: data.usageMetadata.totalTokenCount
-  }) : null;
-  return { reply, usage, provider: "gemini" };
+  return { reply, usage: geminiUsage(data), provider: "gemini" };
 }
 
 function workersAiReply(data) {
@@ -355,14 +385,21 @@ function workersAiReply(data) {
   return typeof nested === "string" ? nested.trim() : "";
 }
 
-async function completeWithWorkersAi({ env, messages, timeoutMs }) {
+async function completeWithWorkersAi({ env, messages, timeoutMs, signal }) {
+  if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (typeof env.AI?.run === "function") {
     let timer;
+    let unbind = () => {};
     try {
       const result = await Promise.race([
         env.AI.run(WORKERS_AI_MODEL, { messages, max_tokens: MAX_COMPLETION_TOKENS }),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(timeoutError("The AI service took too long to respond. Please try again.")), timeoutMs);
+        }),
+        new Promise((_, reject) => {
+          unbind = bindAbortSignal(signal, () => reject(cancelledStreamError()));
         })
       ]);
       const reply = workersAiReply(result);
@@ -370,6 +407,7 @@ async function completeWithWorkersAi({ env, messages, timeoutMs }) {
       return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
     } finally {
       clearTimeout(timer);
+      unbind();
     }
   }
 
@@ -387,7 +425,8 @@ async function completeWithWorkersAi({ env, messages, timeoutMs }) {
       body: JSON.stringify({ messages, max_tokens: MAX_COMPLETION_TOKENS })
     },
     timeoutMs,
-    "The AI service took too long to respond. Please try again."
+    "The AI service took too long to respond. Please try again.",
+    signal
   );
   if (!response.ok || data?.success === false) {
     throw providerError(response.status === 429
@@ -410,6 +449,30 @@ function groqDeltaToken(payload) {
   return typeof message === "string" ? message : "";
 }
 
+function groqReasoningDelta(payload) {
+  const reasoning = payload?.choices?.[0]?.delta?.reasoning;
+  if (typeof reasoning === "string") return reasoning;
+  if (Array.isArray(reasoning)) {
+    return reasoning.map((part) => typeof part === "string" ? part : String(part?.text || "")).join("");
+  }
+  if (reasoning && typeof reasoning === "object" && typeof reasoning.text === "string") return reasoning.text;
+  return null;
+}
+
+function geminiDeltaToken(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((part) => part?.thought !== true)
+    .map((part) => typeof part?.text === "string" ? part.text : "")
+    .join("");
+}
+
+function geminiHasThoughtDelta(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  return Array.isArray(parts) && parts.some((part) => part?.thought === true && typeof part?.text === "string" && part.text);
+}
+
 function parseSseBlocks(buffer, flush = false) {
   const source = String(buffer || "");
   const blocks = source.split(/\r?\n\r?\n/);
@@ -424,14 +487,6 @@ function parseSseBlocks(buffer, flush = false) {
     if (data) events.push(data);
   }
   return { events, rest };
-}
-
-function cancelledStreamError() {
-  const error = new Error("The chat stream was cancelled.");
-  error.name = "AbortError";
-  error.cancelled = true;
-  error.statusCode = 499;
-  return error;
 }
 
 function streamUsage(payload) {
@@ -469,6 +524,10 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
       try { payload = JSON.parse(data); }
       catch { continue; }
       usage = streamUsage(payload) || usage;
+      const reasoning = groqReasoningDelta(payload);
+      if (reasoning !== null && !producedTokens) {
+        armTimer(remainingMs(deadline));
+      }
       const token = groqDeltaToken(payload);
       if (!token) continue;
       if (!producedTokens) {
@@ -551,6 +610,122 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
   }
 }
 
+async function streamWithGemini({ env, systemPrompt, history, userContent, timeoutMs, deadline, onToken, signal }) {
+  if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  if (signal?.aborted) throw cancelledStreamError();
+  const controller = new AbortController();
+  let timer = null;
+  let producedTokens = false;
+  let reply = "";
+  let usage = null;
+  let reader = null;
+
+  const abortUpstream = () => {
+    controller.abort();
+    if (reader) {
+      try { reader.cancel(); } catch { /* reader may already be closed */ }
+    }
+  };
+  const unbind = bindAbortSignal(signal, abortUpstream);
+
+  const armTimer = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(abortUpstream, Math.max(0, ms));
+  };
+  armTimer(timeoutMs);
+
+  const consumeEvents = (events) => {
+    for (const data of events) {
+      if (data === "[DONE]") continue;
+      let payload;
+      try { payload = JSON.parse(data); }
+      catch { continue; }
+      usage = geminiUsage(payload) || usage;
+      if (geminiHasThoughtDelta(payload) && !producedTokens) {
+        armTimer(remainingMs(deadline));
+      }
+      const token = geminiDeltaToken(payload);
+      if (!token) continue;
+      if (!producedTokens) {
+        producedTokens = true;
+        armTimer(remainingMs(deadline));
+      }
+      reply += token;
+      if (typeof onToken === "function") onToken(token);
+    }
+  };
+
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": env.GEMINI_API_KEY
+        },
+        body: geminiRequestBody(systemPrompt, history, userContent),
+        signal: controller.signal
+      }
+    );
+    if (!response.ok) {
+      throw providerError(response.status === 429
+        ? "J.A.R.V.I.S. is temporarily busy. Please try again shortly."
+        : "The AI service could not complete the request. Please try again.",
+      response.status === 429 ? 503 : 502);
+    }
+    if (!response.body) throw providerError("The AI service returned an empty response. Please try again.");
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+
+    while (true) {
+      if (signal?.aborted) throw cancelledStreamError();
+      if (remainingMs(deadline) < 1) {
+        controller.abort();
+        if (reader) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+        }
+        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
+        break;
+      }
+      const { value, done } = await reader.read();
+      if (done) {
+        sseBuffer += decoder.decode();
+        consumeEvents(parseSseBlocks(sseBuffer, true).events);
+        break;
+      }
+      sseBuffer += decoder.decode(value, { stream: true });
+      const parsed = parseSseBlocks(sseBuffer);
+      sseBuffer = parsed.rest;
+      consumeEvents(parsed.events);
+      if (producedTokens) armTimer(remainingMs(deadline));
+    }
+
+    const trimmed = reply.trim();
+    if (!trimmed) throw providerError("The AI service returned an empty response. Please try again.");
+    return { reply: trimmed, usage, provider: "gemini" };
+  } catch (error) {
+    if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
+    if (error?.name === "AbortError") {
+      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "gemini" };
+      throw timeoutError("The AI service took too long to respond. Please try again.");
+    }
+    if (producedTokens) {
+      error.producedTokens = true;
+      error.partialReply = reply.trim();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    unbind();
+    if (reader) {
+      try { reader.releaseLock(); } catch { /* cancelled readers cannot always release */ }
+    }
+  }
+}
+
 async function completeChatStreaming({ env, systemPrompt, history, userContent, message, researching, onToken, signal }) {
   const deadline = Date.now() + CHAT_TIMEOUT_MS;
   const messages = [
@@ -588,14 +763,22 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
 
   if (env.GEMINI_API_KEY) {
     try {
-      const result = await completeWithGemini({
-        env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+      return await streamWithGemini({
+        env,
+        systemPrompt,
+        history,
+        userContent,
+        timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS),
+        deadline,
+        onToken,
+        signal
       });
-      if (signal?.aborted) throw cancelledStreamError();
-      if (typeof onToken === "function") onToken(result.reply);
-      return result;
     } catch (error) {
       if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
+      if (error?.producedTokens && error.partialReply) {
+        return { reply: error.partialReply, usage: null, provider: "gemini" };
+      }
+      if (error?.producedTokens) throw error;
       lastError = error;
     }
   }
@@ -605,7 +788,7 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
   if (workersAiConfigured(env)) {
     try {
       const result = await completeWithWorkersAi({
-        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS), signal
       });
       if (signal?.aborted) throw cancelledStreamError();
       if (typeof onToken === "function") onToken(result.reply);
@@ -697,7 +880,7 @@ function streamChatResponse({ env, waitUntil, request, message, systemPrompt, hi
   return new Response(stream, { status: 200, headers: sseHeaders });
 }
 
-async function completeChat({ env, systemPrompt, history, userContent, message, researching }) {
+async function completeChat({ env, systemPrompt, history, userContent, message, researching, signal }) {
   const deadline = Date.now() + CHAT_TIMEOUT_MS;
   const messages = [
     { role: "system", content: systemPrompt },
@@ -705,6 +888,8 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
     { role: "user", content: userContent }
   ];
   let lastError = null;
+
+  if (signal?.aborted) throw cancelledStreamError();
 
   if (env.GROQ_API_KEY) {
     try {
@@ -716,22 +901,28 @@ async function completeChat({ env, systemPrompt, history, userContent, message, 
     }
   }
 
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (env.GEMINI_API_KEY) {
     try {
       return await completeWithGemini({
-        env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+        env, systemPrompt, history, userContent, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS), signal
       });
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
 
+  if (signal?.aborted) throw cancelledStreamError();
+
   if (workersAiConfigured(env)) {
     try {
       return await completeWithWorkersAi({
-        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS)
+        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS), signal
       });
     } catch (error) {
+      if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
       lastError = error;
     }
   }
@@ -846,7 +1037,10 @@ export async function onRequestPost({ request, env = {}, waitUntil } = {}) {
       });
     }
 
-    const result = await completeChat({ env, systemPrompt, history, userContent, message, researching });
+    const result = await completeChat({
+      env, systemPrompt, history, userContent, message, researching, signal: request.signal
+    });
+    if (request.signal?.aborted) throw cancelledStreamError();
     const reply = result.reply.slice(0, 12_000);
     const publicSources = sources.map(({ title, url }) => ({ title, url }));
     await persistChatTurn(env, { message, reply, sources: publicSources });

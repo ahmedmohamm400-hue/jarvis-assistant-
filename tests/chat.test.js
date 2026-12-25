@@ -623,6 +623,25 @@ test("Accept: text/event-stream also enables SSE without a stream flag", async (
   assert.equal(events.find((item) => item.event === "done").data.reply, "Ready.");
 });
 
+function geminiSseStream(tokens, usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 }) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const token of tokens) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ text: token }] } }]
+        })}\n\n`));
+      }
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "" }] }, finishReason: "STOP" }],
+        usageMetadata
+      })}\n\n`));
+      controller.close();
+    }
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
 test("falls back to Gemini SSE deltas when Groq fails before producing tokens", async () => {
   const calls = [];
   globalThis.fetch = async (url, options) => {
@@ -632,20 +651,23 @@ test("falls back to Gemini SSE deltas when Groq fails before producing tokens", 
       assert.equal(body.stream, true);
       return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
     }
-    assert.equal(requestHostname(url), "generativelanguage.googleapis.com");
-    return new Response(JSON.stringify({
-      candidates: [{ content: { parts: [{ text: "Gemini fallback reply." }] } }],
-      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 }
-    }), { status: 200 });
+    assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse/);
+    assert.equal(options.headers["x-goog-api-key"], "test-gemini-key");
+    return geminiSseStream(["Gemini ", "fallback ", "reply."]);
   };
   const response = await onRequestPost({
     request: makeRequest({ message: "Hello", stream: true }),
     env: { ...env, GEMINI_API_KEY: "test-gemini-key" }
   });
   const events = await readSseEvents(response);
-  assert.equal(events.find((item) => item.event === "delta").data.token, "Gemini fallback reply.");
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Gemini ", "fallback ", "reply."]);
   assert.equal(events.find((item) => item.event === "done").data.provider, "gemini");
   assert.equal(events.find((item) => item.event === "done").data.reply, "Gemini fallback reply.");
+  assert.deepEqual(events.find((item) => item.event === "done").data.usage, {
+    promptTokens: 10,
+    completionTokens: 4,
+    totalTokens: 14
+  });
   assert.equal(calls[0], "https://api.groq.com/openai/v1/chat/completions");
 });
 
@@ -1010,5 +1032,194 @@ test("aborting the chat request signal skips streamed D1 persistence", async () 
   await reader.read();
   abort.abort();
   await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(db.messages.length, 0);
+});
+
+function delayedGroqReasoningStream({ reasoning, content, delayMs }) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { reasoning } }] })}\n\n`));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    }
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+test("Groq delta.reasoning chunks extend the first-token timer without leaking reasoning text", async () => {
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.stream, true);
+    assert.equal(body.model, "openai/gpt-oss-120b");
+    assert.equal(body.reasoning_effort, "high");
+    return delayedGroqReasoningStream({
+      reasoning: "I should inspect the constraints before answering.",
+      content: "The design is sound, Sir.",
+      delayMs: 10_500
+    });
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Please debug and explain this design.", stream: true }),
+    env
+  });
+  const events = await readSseEvents(response);
+  const deltas = events.filter((item) => item.event === "delta").map((item) => item.data.token);
+  assert.deepEqual(deltas, ["The design is sound, Sir."]);
+  assert.equal(deltas.join("").includes("constraints"), false);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "The design is sound, Sir.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "groq");
+});
+
+test("streamWithGemini streams SSE deltas from Gemini streamGenerateContent on Groq failure", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(String(url));
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    assert.equal(
+      String(url),
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
+    );
+    assert.equal(options.headers["x-goog-api-key"], "test-gemini-key");
+    assert.equal(Boolean(options.signal), true);
+    return geminiSseStream(["Right ", "away, ", "Sir."]);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const events = await readSseEvents(response);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Right ", "away, ", "Sir."]);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "Right away, Sir.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "gemini");
+  assert.equal(calls[1], "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse");
+});
+
+test("falls back to Workers AI when Gemini streaming fails before tokens", async () => {
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    if (requestHostname(url) === "generativelanguage.googleapis.com") {
+      assert.match(String(url), /streamGenerateContent\?alt=sse/);
+      return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      GEMINI_API_KEY: "test-gemini-key",
+      AI: { async run() { return { response: "Workers AI after Gemini stream failure." }; } }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "delta").data.token, "Workers AI after Gemini stream failure.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
+});
+
+async function waitFor(predicate, timeoutMs = 1_000) {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error("timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("aborting request.signal cancels in-flight Gemini fallback and skips D1 persistence", async () => {
+  const db = createDb();
+  const abort = new AbortController();
+  let geminiStarted = false;
+  let geminiAborted = false;
+  globalThis.fetch = async (url, options) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
+    }
+    assert.match(String(url), /streamGenerateContent\?alt=sse/);
+    geminiStarted = true;
+    return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => {
+        geminiAborted = true;
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    });
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Hello", stream: true }),
+    signal: abort.signal
+  });
+  const response = await onRequestPost({
+    request,
+    env: { ...env, GEMINI_API_KEY: "test-gemini-key", JARVIS_DB: db }
+  });
+  const reader = response.body.getReader();
+  const readPromise = reader.read();
+  await waitFor(() => geminiStarted);
+  abort.abort();
+  await readPromise;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(geminiAborted, true);
+  assert.equal(db.messages.length, 0);
+});
+
+test("aborting request.signal cancels in-flight Workers AI fallback and skips D1 persistence", async () => {
+  const db = createDb();
+  const abort = new AbortController();
+  let workersStarted = false;
+  let workersAborted = false;
+  globalThis.fetch = async (url, options) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    assert.match(String(url), /api\.cloudflare\.com\/client\/v4\/accounts\/test-account\/ai\/run/);
+    workersStarted = true;
+    return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => {
+        workersAborted = true;
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    });
+  };
+  const request = new Request("https://jarvis.example/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://jarvis.example",
+      Authorization: "Bearer test-login-password"
+    },
+    body: JSON.stringify({ message: "Hello", stream: true }),
+    signal: abort.signal
+  });
+  const response = await onRequestPost({
+    request,
+    env: {
+      ...env,
+      JARVIS_DB: db,
+      CLOUDFLARE_ACCOUNT_ID: "test-account",
+      CLOUDFLARE_API_TOKEN: "test-cloudflare-token"
+    }
+  });
+  const reader = response.body.getReader();
+  const readPromise = reader.read();
+  await waitFor(() => workersStarted);
+  abort.abort();
+  await readPromise;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(workersAborted, true);
   assert.equal(db.messages.length, 0);
 });
