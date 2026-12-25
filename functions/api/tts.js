@@ -3,35 +3,95 @@ import { getRateLimitStatus } from '../../lib/rate-limit.js';
 
 export const TTS_MONTHLY_CHAR_CAP = 900_000;
 export const TTS_MAX_CHARS = 600;
+export const TTS_MAX_BODY_BYTES = 4_096;
 const VOICE = 'en-GB-Neural2-B';
+const TTS_USAGE_TABLE_SQL = 'CREATE TABLE IF NOT EXISTS tts_usage (month TEXT PRIMARY KEY, chars INTEGER NOT NULL CHECK (chars >= 0))';
+const TTS_USAGE_UPSERT_SQL = `INSERT INTO tts_usage (month, chars) VALUES (strftime('%Y-%m', 'now'), ?)
+     ON CONFLICT(month) DO UPDATE SET chars = chars + excluded.chars
+     WHERE tts_usage.chars + excluded.chars <= ?
+     RETURNING chars`;
 
-function fail(error, status) {
+function fail(error, status, extraHeaders = {}) {
   return new Response(JSON.stringify({ error }), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders
+    }
   });
+}
+
+export function onRequest() {
+  return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
+    status: 405,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      Allow: 'POST',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
+function isMissingTableError(error) {
+  const text = `${error?.message || ''} ${error?.cause?.message || ''} ${error || ''}`;
+  return /no such table/i.test(text);
+}
+
+async function upsertReservedCharacters(db, count) {
+  return db.prepare(TTS_USAGE_UPSERT_SQL).bind(count, TTS_MONTHLY_CHAR_CAP).first();
 }
 
 // Counts characters before calling Google, so the free allowance cannot be overrun.
 async function reserveCharacters(db, count) {
   if (!db) return false;
-  await db.prepare('CREATE TABLE IF NOT EXISTS tts_usage (month TEXT PRIMARY KEY, chars INTEGER NOT NULL)').run();
-  const row = await db.prepare(
-    `INSERT INTO tts_usage (month, chars) VALUES (strftime('%Y-%m', 'now'), ?)
-     ON CONFLICT(month) DO UPDATE SET chars = chars + excluded.chars
-     WHERE tts_usage.chars + excluded.chars <= ?
-     RETURNING chars`
-  ).bind(count, TTS_MONTHLY_CHAR_CAP).first();
-  return Boolean(row);
+  try {
+    const row = await upsertReservedCharacters(db, count);
+    return Boolean(row);
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
+    await db.prepare(TTS_USAGE_TABLE_SQL).run();
+    const row = await upsertReservedCharacters(db, count);
+    return Boolean(row);
+  }
+}
+
+async function readJsonBody(request) {
+  const contentType = request.headers.get('Content-Type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    return { error: fail('Please send the request as JSON.', 415) };
+  }
+  const declaredLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declaredLength) && declaredLength > TTS_MAX_BODY_BYTES) {
+    return { error: fail('The request is too large.', 413) };
+  }
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).byteLength > TTS_MAX_BODY_BYTES) {
+    return { error: fail('The request is too large.', 413) };
+  }
+  try {
+    const body = JSON.parse(rawBody);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { error: fail('Invalid text.', 400) };
+    }
+    return { body };
+  } catch {
+    return { error: fail('Invalid text.', 400) };
+  }
 }
 
 export async function onRequestPost({ request, env = {} }) {
   if (request.headers.get('Origin') !== new URL(request.url).origin) return fail('Forbidden.', 403);
   if (!env.GOOGLE_TTS_API_KEY) return fail('Cloud voice is not configured.', 503);
 
+  const parsed = await readJsonBody(request);
+  if (parsed.error) return parsed.error;
+
   const rateStatus = await getRateLimitStatus({ request, env }, 'tts', 60);
   if (rateStatus === 'unavailable') return fail('Voice is unavailable.', 503);
-  if (rateStatus !== 'ok') return fail('Voice is busy.', 429);
+  if (rateStatus !== 'ok') return fail('Voice is busy.', 429, { 'Retry-After': '60' });
 
   let text = '';
   try {
@@ -42,19 +102,18 @@ export async function onRequestPost({ request, env = {} }) {
       await recordAuthAttempt(env.JARVIS_DB, key, valid);
       if (!valid) return fail('Authentication failed.', 401);
     }
-    const body = await request.json().catch(() => null);
-    text = typeof body?.text === 'string' ? body.text.trim() : '';
+    text = typeof parsed.body?.text === 'string' ? parsed.body.text.trim() : '';
     if (!text || text.length > TTS_MAX_CHARS) return fail('Invalid text.', 400);
 
     // Missing D1 or a failed reservation must never call Google.
-    if (!env.JARVIS_DB) return fail('Monthly voice limit reached.', 429);
+    if (!env.JARVIS_DB) return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
     let reserved = false;
     try {
       reserved = await reserveCharacters(env.JARVIS_DB, text.length);
     } catch {
-      return fail('Monthly voice limit reached.', 429);
+      return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
     }
-    if (!reserved) return fail('Monthly voice limit reached.', 429);
+    if (!reserved) return fail('Monthly voice limit reached.', 429, { 'X-TTS-Reason': 'quota' });
   } catch {
     return fail('Voice is unavailable.', 503);
   }
@@ -76,7 +135,13 @@ export async function onRequestPost({ request, env = {} }) {
     if (!audioContent) return fail('Cloud voice failed.', 502);
     const audio = Uint8Array.from(atob(audioContent), (char) => char.charCodeAt(0));
     if (!audio.length) return fail('Cloud voice failed.', 502);
-    return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
+    return new Response(audio, {
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }
+    });
   } catch {
     return fail('Cloud voice failed.', 502);
   }
