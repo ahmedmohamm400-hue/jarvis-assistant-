@@ -7,6 +7,15 @@ import {
   shouldHoldSpeechReactiveMode,
   smoothAudioLevel
 } from './orb-audio.js';
+import {
+  hudTelemetryKind,
+  radarSweepAngle,
+  radarSweepTrail,
+  shouldAnimateHudTelemetry,
+  thinkingPulseAlpha,
+  thinkingPulseScale,
+  thinkingTickCount
+} from './orb-telemetry.js';
 
 const host = typeof document !== 'undefined' ? document.getElementById('assistant-orb') : null;
 const still = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -202,6 +211,73 @@ if (host) {
       });
     }
 
+    function drawResearchRadar(mid, radius, rgb, light, t, reduced) {
+      const rings = [1.02, 1.26, 1.5];
+      ctx.lineWidth = Math.max(1, canvas.width * 0.004);
+      rings.forEach((reach, index) => {
+        ctx.strokeStyle = `rgba(${rgb},${light ? 0.42 - index * 0.08 : 0.34 - index * 0.06})`;
+        ctx.beginPath();
+        ctx.arc(mid, mid, radius * reach, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      ctx.strokeStyle = `rgba(${rgb},${light ? 0.38 : 0.28})`;
+      ctx.beginPath();
+      ctx.moveTo(mid - radius * 1.5, mid);
+      ctx.lineTo(mid + radius * 1.5, mid);
+      ctx.moveTo(mid, mid - radius * 1.5);
+      ctx.lineTo(mid, mid + radius * 1.5);
+      ctx.stroke();
+
+      const angle = radarSweepAngle(t, reduced);
+      const trail = radarSweepTrail(reduced);
+      const steps = reduced ? 4 : 12;
+      for (let i = 0; i < steps; i += 1) {
+        const fade = 1 - i / steps;
+        ctx.strokeStyle = `rgba(${rgb},${(light ? 0.62 : 0.78) * fade})`;
+        ctx.lineWidth = Math.max(1.2, canvas.width * 0.007);
+        ctx.beginPath();
+        ctx.arc(mid, mid, radius * 1.5, angle - trail * ((i + 1) / steps), angle - trail * (i / steps));
+        ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(${rgb},${light ? 0.86 : 0.92})`;
+      ctx.lineWidth = Math.max(1.4, canvas.width * 0.008);
+      ctx.beginPath();
+      ctx.moveTo(mid, mid);
+      ctx.lineTo(mid + Math.cos(angle) * radius * 1.5, mid + Math.sin(angle) * radius * 1.5);
+      ctx.stroke();
+    }
+
+    function drawThinkingPulses(mid, radius, rgb, light, t, reduced) {
+      const ticks = thinkingTickCount(reduced);
+      for (let ring = 0; ring < 3; ring += 1) {
+        const scale = thinkingPulseScale(t, reduced, ring);
+        const alpha = thinkingPulseAlpha(t, reduced, ring, light);
+        const ringRadius = radius * scale;
+        ctx.strokeStyle = `rgba(${rgb},${alpha})`;
+        ctx.lineWidth = Math.max(1.1, canvas.width * 0.005);
+        ctx.beginPath();
+        ctx.arc(mid, mid, ringRadius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = Math.max(1, canvas.width * 0.004);
+        for (let i = 0; i < ticks; i += 1) {
+          if (i % 2 === 1 && reduced) continue;
+          const tickAngle = (i / ticks) * Math.PI * 2;
+          const inner = ringRadius - radius * 0.05;
+          const outer = ringRadius + (i % 4 === 0 ? radius * 0.07 : radius * 0.035);
+          ctx.beginPath();
+          ctx.moveTo(mid + Math.cos(tickAngle) * inner, mid + Math.sin(tickAngle) * inner);
+          ctx.lineTo(mid + Math.cos(tickAngle) * outer, mid + Math.sin(tickAngle) * outer);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function drawHudTelemetry(mid, radius, rgb, light, t, mode, reduced) {
+      const kind = hudTelemetryKind(mode);
+      if (kind === 'radar') drawResearchRadar(mid, radius, rgb, light, t, reduced);
+      else if (kind === 'pulse') drawThinkingPulses(mid, radius, rgb, light, t, reduced);
+    }
+
     function drawWaveform(mid, radius, rgb, light, t, mode, energy, reactive) {
       if (mode !== 'listening' && mode !== 'speaking') return;
       const bars = 18;
@@ -247,8 +323,9 @@ if (host) {
         audioSmoothed = smoothAudioLevel(audioSmoothed, audioTarget, dt);
         speechPulse = decaySpeechPulse(speechPulse, dt);
       }
-      const t = still.matches ? 0 : now / 1000;
-      if (!still.matches) spin += dt * speed;
+      const reduced = !shouldAnimateHudTelemetry(still.matches);
+      const t = reduced ? 0 : now / 1000;
+      if (!reduced) spin += dt * speed;
       const rgb = colour.map(Math.round).join(',');
       const mid = canvas.width / 2;
       const mode = host.dataset.mode || 'idle';
@@ -284,6 +361,7 @@ if (host) {
       drawHudTicks(mid, radius, rgb, light);
       drawSegmentedRings(mid, radius, rgb, light, energy);
       drawCornerBrackets(rgb, light);
+      drawHudTelemetry(mid, radius, rgb, light, t, mode, reduced);
 
       const cos = Math.cos(spin);
       const sin = Math.sin(spin);

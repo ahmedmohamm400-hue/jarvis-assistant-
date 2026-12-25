@@ -54,6 +54,7 @@ import {
 } from './backup-utils.js';
 import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js';
 import { isResearchRequest } from './research-utils.js';
+import { renderMarkdown } from './markdown-utils.js';
 import {
   createMicAudioMonitor,
   prefersReducedMotion,
@@ -795,27 +796,7 @@ function renderResponse(message, sources = []) {
   const element = $('response');
   if (!element) return;
   delete element.dataset.streaming;
-  const text = String(message ?? '');
-  element.replaceChildren();
-  const linkPattern = /\[([^\]]{1,180})\]\((https:\/\/[^)\s]+)\)/g;
-  let cursor = 0;
-  let match;
-  while ((match = linkPattern.exec(text))) {
-    element.append(document.createTextNode(text.slice(cursor, match.index)));
-    const href = safeExternalUrl(match[2]);
-    if (href) {
-      const link = document.createElement('a');
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = match[1];
-      element.append(link);
-    } else {
-      element.append(document.createTextNode(match[0]));
-    }
-    cursor = linkPattern.lastIndex;
-  }
-  element.append(document.createTextNode(text.slice(cursor)));
+  renderMarkdown(element, String(message ?? ''));
 
   const validSources = Array.isArray(sources)
     ? sources.map((source) => ({ title: asText(source?.title, 180), url: safeExternalUrl(source?.url) }))
@@ -998,7 +979,7 @@ function renderStreamingResponse(message) {
   const element = $('response');
   if (!element) return;
   element.dataset.streaming = 'true';
-  element.replaceChildren(document.createTextNode(String(message ?? '')));
+  renderMarkdown(element, String(message ?? ''));
 }
 
 function notifyStreamingSpeechWaiters() {
