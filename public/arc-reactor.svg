@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="J.A.R.V.I.S. Arc Reactor">
+  <rect width="512" height="512" fill="#07111e"/>
+  <circle cx="256" cy="256" r="214" fill="none" stroke="#12324a" stroke-width="18"/>
+  <circle cx="256" cy="256" r="198" fill="none" stroke="#1d6f96" stroke-width="10"/>
+  <circle cx="256" cy="256" r="176" fill="#0a1c2e" stroke="#61d9f6" stroke-width="8"/>
+  <g fill="#7ee7ff" stroke="#d7fbff" stroke-width="3">
+    <polygon points="256,78 276,128 236,128"/>
+    <polygon points="362,112 348,164 314,140"/>
+    <polygon points="430,196 384,214 392,176"/>
+    <polygon points="430,316 392,336 384,298"/>
+    <polygon points="362,400 314,372 348,348"/>
+    <polygon points="256,434 236,384 276,384"/>
+    <polygon points="150,400 164,348 198,372"/>
+    <polygon points="82,316 128,298 120,336"/>
+    <polygon points="82,196 120,176 128,214"/>
+    <polygon points="150,112 198,140 164,164"/>
+  </g>
+  <circle cx="256" cy="256" r="118" fill="#0b2740" stroke="#4ec8ea" stroke-width="10"/>
+  <circle cx="256" cy="256" r="86" fill="#123a58" stroke="#9af0ff" stroke-width="6"/>
+  <circle cx="256" cy="256" r="54" fill="#61d9f6"/>
+  <circle cx="256" cy="256" r="28" fill="#e9fdff"/>
+  <circle cx="256" cy="256" r="12" fill="#ffffff"/>
+</svg>

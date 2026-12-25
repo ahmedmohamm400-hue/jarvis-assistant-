@@ -294,6 +294,13 @@ html[data-theme=light] .response-code-pre{color:#16344a}
 .response[data-streaming="true"]::after{content:"▍";display:inline-block;margin-left:2px;color:var(--cyan);animation:streamCursor 1s steps(1) infinite}
 @keyframes streamCursor{50%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.response[data-streaming="true"]::after{animation:none;opacity:1}}
+.response-actions{display:flex;justify-content:center;align-items:center;gap:8px;margin:8px 0 0}
+.response-action{min-width:44px;min-height:44px;padding:0 14px;border:1px solid rgba(97,217,246,.35);background:transparent;color:var(--cyan);border-radius:8px;font:10px 'DM Mono',monospace;letter-spacing:.7px;text-transform:uppercase}
+.response-action:hover{background:rgba(97,217,246,.12)}
+.response-action:disabled{opacity:.42}
+html[data-theme=light] .response-action{color:#0a5f78;border-color:rgba(10,95,120,.35)}
+html[data-theme=light] .response-action:hover{background:rgba(10,95,120,.1)}
+@media(max-height:700px) and (max-width:760px){.response-actions{margin-top:6px;gap:6px}.response-action{padding:0 12px}}
 #chat-interrupt{white-space:nowrap;padding-inline:12px}
 .login-form{display:flex;gap:8px;align-items:stretch;margin:0 0 8px}
 .login-form input{flex:1;min-width:0;background:#081523;border:1px solid rgba(116,164,196,.2);border-radius:9px;color:var(--text);padding:10px 12px;font:11px Manrope}
