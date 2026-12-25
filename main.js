@@ -180,7 +180,7 @@ let speechGeneration = 0;
 let speechActivityGeneration = 0;
 let speechOutputActive = false;
 let loginPassword = '';
-let chatAuthRequired = false;
+let chatAuthRequired = null;
 let recognition = null;
 let interruptionRecognition = null;
 let interruptionStartTimer = null;
@@ -635,6 +635,10 @@ function memoryAuthHeaders() {
     : { 'Content-Type': 'application/json' };
 }
 
+function setMemorySyncBadge(synced) {
+  setText('memory-sync-badge', synced === true ? 'SYNCED' : 'LOCAL');
+}
+
 function applySavedMemories(memories) {
   state.memories = cleanMemories(memories);
   storage.set('memories', state.memories);
@@ -663,7 +667,10 @@ async function readMemoriesResponse(response) {
 }
 
 async function restoreSavedMemories() {
-  if (!isChatUnlocked()) return;
+  if (!isChatUnlocked()) {
+    setMemorySyncBadge(false);
+    return;
+  }
   const localMemories = cleanMemories(storage.get('memories', []));
   try {
     const current = await readMemoriesResponse(await fetch('/api/memories', { headers: memoryAuthHeaders() }));
@@ -679,14 +686,19 @@ async function restoreSavedMemories() {
     }
     storage.set(MEMORIES_IMPORTED_STORAGE_KEY, true);
     applySavedMemories(memories);
+    setMemorySyncBadge(true);
   } catch (error) {
     applySavedMemories(localMemories);
+    setMemorySyncBadge(false);
     console.warn('J.A.R.V.I.S. could not load saved memories from the server.', error);
   }
 }
 
 async function syncMemoryUpsert(memory) {
-  if (!isChatUnlocked()) return false;
+  if (!isChatUnlocked()) {
+    setMemorySyncBadge(false);
+    return false;
+  }
   try {
     const saved = await readMemoriesResponse(await fetch('/api/memories', {
       method: 'POST',
@@ -694,9 +706,36 @@ async function syncMemoryUpsert(memory) {
       body: JSON.stringify({ memory })
     }));
     if (Array.isArray(saved.memories)) applySavedMemories(saved.memories);
+    setMemorySyncBadge(true);
     return true;
   } catch (error) {
-    console.warn('J.A.R.V.I.S. could not sync that memory to the server.', error);
+    setMemorySyncBadge(false);
+    showToast(error?.message || 'I could not sync that memory to the server.', 'error');
+    return false;
+  }
+}
+
+async function syncRestoredMemories(memories) {
+  if (!isChatUnlocked()) return true;
+  const restored = cleanMemories(memories);
+  try {
+    await readMemoriesResponse(await fetch('/api/memories?all=1', {
+      method: 'DELETE',
+      headers: memoryAuthHeaders()
+    }));
+    if (restored.length) {
+      await readMemoriesResponse(await fetch('/api/memories', {
+        method: 'POST',
+        headers: memoryAuthHeaders(),
+        body: JSON.stringify({ memories: restored })
+      }));
+    }
+    storage.set(MEMORIES_IMPORTED_STORAGE_KEY, true);
+    setMemorySyncBadge(true);
+    return true;
+  } catch (error) {
+    setMemorySyncBadge(false);
+    showToast(error?.message || 'I could not sync restored memories to the server.', 'error');
     return false;
   }
 }
@@ -770,7 +809,7 @@ async function handleMemoryAction(event) {
 }
 
 async function clearAllLocalData() {
-  if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? This cannot be undone. Export a backup first if you need one.')) return;
+  if (!window.confirm('Clear all J.A.R.V.I.S. data stored in this browser? Synced cross-device memories will also be cleared. This cannot be undone. Export a backup first if you need one.')) return;
   try {
     await clearMemoriesAfterServerConfirm({
       loginPassword,
@@ -1031,6 +1070,8 @@ async function syncChatAccessFromHealth() {
     if (response.ok) {
       const data = await response.json();
       chatAuthRequired = data?.authRequired === true;
+    } else {
+      chatAuthRequired = false;
     }
   } catch {
     chatAuthRequired = false;
@@ -2850,6 +2891,8 @@ bind('import-data-file', 'change', async (event) => {
       showToast('Could not restore this backup. Check available browser storage.', 'error');
       return;
     }
+    const memoriesSynced = await syncRestoredMemories(Array.isArray(values.memories) ? values.memories : []);
+    if (!memoriesSynced) return;
     showToast('Backup restored. Reloading your workspace…', 'success');
     window.setTimeout(() => window.location.reload(), 700);
   } catch (error) { showToast(error?.message || 'Could not read this backup.'); }
@@ -2861,6 +2904,5 @@ bind('clear-data', 'click', () => {
 
 applyLocalConversationFallback();
 void syncChatAccessFromHealth();
-void restoreSavedMemories();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });

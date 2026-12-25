@@ -410,3 +410,36 @@ test("memory store sanitises input, bounds reads, and writes through db.batch", 
   assert.equal(db.batchCalls, 1);
   assert.equal((await listMemories(db))[0].id, sampleMemory.id);
 });
+
+test("upsertMemories loads existing active rows with a single SELECT", async () => {
+  const db = createD1Mock();
+  await upsertMemories(db, [
+    sampleMemory,
+    { id: "mem-berlin", text: "Lives in Berlin", category: "personal", pinned: false, createdAt: 2 }
+  ]);
+
+  const statements = [];
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    statements.push(String(sql));
+    return originalPrepare(sql);
+  };
+
+  const saved = await upsertMemories(db, [
+    { ...sampleMemory, pinned: true },
+    { id: "mem-berlin", text: "Lives in Berlin", category: "personal", pinned: true, createdAt: 2 },
+    { id: "mem-work", text: "Works as a designer", category: "work", pinned: false, createdAt: 3 }
+  ]);
+  assert.equal(saved.memories.length, 3);
+
+  const memoryReads = statements.filter((sql) => sql.includes("FROM memories") && sql.trimStart().startsWith("SELECT"));
+  const indexReads = memoryReads.filter((sql) => sql.includes("SELECT id, canonical_hash FROM memories"));
+  const perRowReads = memoryReads.filter((sql) => sql.includes("WHERE id = ?") || sql.includes("canonical_hash = ?"));
+  const countReads = memoryReads.filter((sql) => sql.includes("COUNT(*) AS total FROM memories"));
+  assert.equal(indexReads.length, 1);
+  assert.match(indexReads[0], /owner_id = \? AND deleted_at IS NULL/);
+  assert.match(indexReads[0], /LIMIT \?/);
+  assert.equal(perRowReads.length, 0);
+  assert.equal(countReads.length, 0);
+  assert.equal(memoryReads.filter((sql) => sql.includes("ORDER BY")).length, 1);
+});
