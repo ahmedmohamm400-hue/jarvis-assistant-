@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   chunkSpeechText,
   cleanSpeechText,
@@ -431,4 +432,80 @@ test("barge-in cancels the pending speech sentence queue", () => {
   queue.reset();
   assert.equal(queue.enqueue("Listening again, Sir."), true);
   assert.equal(queue.dequeue(), "Listening again, Sir.");
+});
+
+const mainJs = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+test("cloud playback resumes AudioContext and confirms it is running before calling /api/tts", () => {
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  const resumeAt = player.indexOf("await resumeCloudAudioContext()");
+  const fetchAt = player.indexOf("fetchCloudTtsAudio(chunk, controller)");
+  const prefetchAt = player.indexOf("takePrefetchedCloudAudio(chunk, generation)");
+  assert.ok(resumeAt >= 0, "playCloudChunk must resume the cloud AudioContext");
+  assert.ok(fetchAt > resumeAt, "the /api/tts fetch must happen after the running-state check");
+  assert.ok(prefetchAt > resumeAt, "prefetched audio must also wait until AudioContext is running");
+  assert.match(mainJs, /async function resumeCloudAudioContext\(\) \{[\s\S]*await context\.resume\(\);[\s\S]*return context\.state === 'running';/);
+  assert.match(player, /if \(!\(await resumeCloudAudioContext\(\)\)\) return null;/);
+});
+
+test("cloud audio initializes without speechSynthesis and playback works when either engine is available", () => {
+  const unlock = mainJs.slice(mainJs.indexOf("function unlockSpeechAudio("), mainJs.indexOf("function refreshSpeechVoices("));
+  assert.match(unlock, /ensureCloudAudioContext\(\)/);
+  assert.match(unlock, /if \(!speechSynthesisAvailable\(\)\) return Promise\.resolve\(Boolean\(cloudAudioContext\)\);/);
+  assert.doesNotMatch(unlock, /if \(!speechSynthesisAvailable\(\)\) return Promise\.resolve\(false\);/);
+  assert.match(mainJs, /function speechPlaybackAvailable\(\) \{\s+return speechSynthesisAvailable\(\) \|\| cloudAudioSupported\(\);/);
+  const playSpeech = mainJs.slice(mainJs.indexOf("async function playSpeech("), mainJs.indexOf("function setChatBusy("));
+  assert.match(playSpeech, /if \(!speechPlaybackAvailable\(\)\)/);
+  assert.doesNotMatch(playSpeech, /if \(!speechSynthesisAvailable\(\)\) \{\s+setAssistantMode\('error', 'BROWSER VOICE UNAVAILABLE'\)/);
+  const pump = mainJs.slice(mainJs.indexOf("async function pumpStreamingSpeech("), mainJs.indexOf("function enqueueStreamingSpeech("));
+  assert.match(pump, /if \(!speechPlaybackAvailable\(\)\)/);
+  assert.match(mainJs, /if \(!speechSynthesisAvailable\(\)\) return \{ played: false, error: 'unavailable' \};/);
+});
+
+test("monthly cloud quota turns cloud voice off while per-minute limits use a short cooldown", () => {
+  const failure = mainJs.slice(mainJs.indexOf("function handleCloudTtsFailure("), mainJs.indexOf("function startCloudAudioAnalyser("));
+  assert.match(failure, /response\.headers\.get\('X-TTS-Reason'\) === 'quota'/);
+  assert.match(failure, /cloudVoiceOff = true/);
+  assert.match(failure, /applyCloudRateLimitCooldown\(response\)/);
+  assert.match(mainJs, /function applyCloudRateLimitCooldown\(response\) \{[\s\S]*Retry-After[\s\S]*cloudVoiceCooldownUntil = Date\.now\(\)/);
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  assert.match(player, /cloudVoiceCooldownActive\(\)/);
+  assert.match(mainJs, /if \(!response\.ok\) \{\s+handleCloudTtsFailure\(response\);/);
+});
+
+test("prefetches at most one next cloud chunk and aborts that prefetch on cancel", () => {
+  const prefetch = mainJs.slice(mainJs.indexOf("function prefetchCloudChunk("), mainJs.indexOf("async function takePrefetchedCloudAudio("));
+  assert.match(prefetch, /if \(!next \|\| cloudPrefetch \|\| generation !== speechGeneration \|\| !canPrefetchCloudChunk\(\)\) return;/);
+  assert.match(mainJs, /function canPrefetchCloudChunk\(\) \{[\s\S]*cloudAudioContext\?\.state === 'running'/);
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  assert.match(player, /source\.start\(\);\s+prefetchCloudChunk\(nextChunk, generation\);/);
+  assert.match(player, /takePrefetchedCloudAudio\(chunk, generation\)/);
+  const stop = mainJs.slice(mainJs.indexOf("function stopCloudPlayback("), mainJs.indexOf("function cloudTtsHeaders("));
+  assert.match(stop, /abortCloudPrefetch\(\)/);
+  assert.match(mainJs, /function abortCloudPrefetch\(\) \{[\s\S]*cloudPrefetch\.controller\.abort\(\)/);
+  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, voice, chunks\[index \+ 1\] \|\| ''\)/);
+  assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, voice, nextQueuedCloudChunk\(chunks, index\)\)/);
+});
+
+test("HUD readout shows Neural2-B for cloud playback and the browser voice on fallback", () => {
+  assert.match(indexHtml, /id="voice-readout"/);
+  assert.match(mainJs, /const CLOUD_VOICE_READOUT = 'NEURAL2-B \(CLOUD\)'/);
+  const readout = mainJs.slice(mainJs.indexOf("function updateVoiceReadout("), mainJs.indexOf("function syncVoiceControls("));
+  assert.match(readout, /if \(cloudVoiceHudActive && !cloudVoiceOff\) \{\s+setText\('voice-readout', `VOICE · \$\{CLOUD_VOICE_READOUT\}`\);/);
+  assert.match(readout, /resolved\?\.name \|\| \(english \? \(voiceName \|\| 'AUTO'\) : 'AUTO'\)/);
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  assert.match(player, /cloudVoiceHudActive = true;\s+updateVoiceReadout\(\);/);
+  const chunkPlayer = mainJs.slice(mainJs.indexOf("async function playSpeechChunk("), mainJs.indexOf("async function playSpeech("));
+  assert.match(chunkPlayer, /cloudVoiceHudActive = false;\s+updateVoiceReadout\(voice\);/);
+});
+
+test("reduced-motion and cloud chunk cleanup stop the analyser and disconnect audio nodes", () => {
+  const motion = mainJs.slice(mainJs.indexOf("function handleReducedMotionChange("), mainJs.indexOf("const currency"));
+  assert.match(motion, /stopCloudAudioAnalyser\(\)/);
+  const player = mainJs.slice(mainJs.indexOf("async function playCloudChunk("), mainJs.indexOf("function unlockSpeechAudio("));
+  const finish = player.slice(player.indexOf("const finish = (played, error = '') => {"), player.indexOf("source.onended"));
+  assert.match(finish, /stopCloudAudioAnalyser\(\)/);
+  assert.match(finish, /source\.disconnect\(\)/);
+  assert.match(finish, /analyser\?\.disconnect\(\)/);
 });

@@ -308,6 +308,7 @@ function handleReducedMotionChange() {
   if (!audioReactiveMotionAllowed()) {
     void stopListeningAudioMonitor();
     resetSpeechBoundaryPulse();
+    stopCloudAudioAnalyser();
     return;
   }
   if (voiceSessionActive && recognition) void startListeningAudioMonitor();
@@ -871,16 +872,79 @@ function speechSynthesisAvailable() {
   return 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
 }
 
+function cloudAudioSupported() {
+  return Boolean(window.AudioContext || window.webkitAudioContext);
+}
+
+function speechPlaybackAvailable() {
+  return speechSynthesisAvailable() || cloudAudioSupported();
+}
+
 let cloudAudioContext = null;
 let cloudAudioSource = null;
 let cloudVoiceOff = false;
+let cloudVoiceHudActive = false;
+let cloudVoiceCooldownUntil = 0;
 let cloudTtsAbort = null;
+let cloudPrefetch = null;
 let cloudAudioFrame = 0;
+const CLOUD_VOICE_READOUT = 'NEURAL2-B (CLOUD)';
+const CLOUD_RATE_LIMIT_BACKOFF_MS = 5_000;
 
 function stopCloudAudioAnalyser() {
   if (cloudAudioFrame) {
     window.cancelAnimationFrame(cloudAudioFrame);
     cloudAudioFrame = 0;
+  }
+}
+
+function ensureCloudAudioContext() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return null;
+  cloudAudioContext ||= new AudioContextClass();
+  return cloudAudioContext;
+}
+
+async function resumeCloudAudioContext() {
+  const context = ensureCloudAudioContext();
+  if (!context) return false;
+  if (context.state !== 'running') {
+    try {
+      await context.resume();
+    } catch {
+      return false;
+    }
+  }
+  return context.state === 'running';
+}
+
+function abortCloudPrefetch() {
+  if (!cloudPrefetch) return;
+  try {
+    cloudPrefetch.controller.abort();
+  } catch {
+    // Aborting an already-settled prefetch must never throw into barge-in.
+  }
+  cloudPrefetch = null;
+}
+
+function cloudVoiceCooldownActive() {
+  return Date.now() < cloudVoiceCooldownUntil;
+}
+
+function applyCloudRateLimitCooldown(response) {
+  const retryAfter = Number(response?.headers?.get?.('Retry-After'));
+  const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+    ? retryAfter * 1_000
+    : CLOUD_RATE_LIMIT_BACKOFF_MS;
+  cloudVoiceCooldownUntil = Date.now() + Math.min(waitMs, 60_000);
+}
+
+function handleCloudTtsFailure(response) {
+  if (response.status === 503) cloudVoiceOff = true;
+  if (response.status === 429) {
+    if (response.headers.get('X-TTS-Reason') === 'quota') cloudVoiceOff = true;
+    else applyCloudRateLimitCooldown(response);
   }
 }
 
@@ -902,6 +966,7 @@ function startCloudAudioAnalyser(analyser, generation) {
 }
 
 function stopCloudPlayback() {
+  abortCloudPrefetch();
   if (cloudTtsAbort) {
     try {
       cloudTtsAbort.abort();
@@ -919,24 +984,72 @@ function stopCloudPlayback() {
   stopCloudAudioAnalyser();
 }
 
+function cloudTtsHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  if (loginPassword) headers.Authorization = `Bearer ${loginPassword}`;
+  return headers;
+}
+
+async function fetchCloudTtsAudio(chunk, controller) {
+  const response = await fetch('/api/tts', {
+    method: 'POST',
+    headers: cloudTtsHeaders(),
+    body: JSON.stringify({ text: chunk }),
+    signal: controller.signal
+  });
+  if (!response.ok) {
+    handleCloudTtsFailure(response);
+    return null;
+  }
+  return response.arrayBuffer();
+}
+
+function canPrefetchCloudChunk() {
+  return !cloudVoiceOff
+    && !cloudVoiceCooldownActive()
+    && cloudAudioContext?.state === 'running'
+    && String(voiceLanguage || 'en').startsWith('en');
+}
+
+function prefetchCloudChunk(chunk, generation) {
+  const next = String(chunk || '').trim();
+  if (!next || cloudPrefetch || generation !== speechGeneration || !canPrefetchCloudChunk()) return;
+  const controller = new AbortController();
+  const promise = fetchCloudTtsAudio(next, controller).catch((error) => {
+    if (error?.name === 'AbortError') return null;
+    console.warn('Cloud voice prefetch unavailable.', error);
+    return null;
+  });
+  cloudPrefetch = { chunk: next, generation, controller, promise };
+}
+
+async function takePrefetchedCloudAudio(chunk, generation) {
+  if (!cloudPrefetch) return undefined;
+  if (cloudPrefetch.chunk !== chunk || cloudPrefetch.generation !== generation) {
+    abortCloudPrefetch();
+    return undefined;
+  }
+  const pending = cloudPrefetch;
+  cloudPrefetch = null;
+  try {
+    return await pending.promise;
+  } catch (error) {
+    if (error?.name === 'AbortError' || generation !== speechGeneration) throw error;
+    return undefined;
+  }
+}
+
 // Returns null when the browser voice should be used instead.
-async function playCloudChunk(chunk, generation) {
-  if (cloudVoiceOff || !cloudAudioContext || !String(voiceLanguage || 'en').startsWith('en')) return null;
+async function playCloudChunk(chunk, generation, nextChunk = '') {
+  if (cloudVoiceOff || cloudVoiceCooldownActive() || !String(voiceLanguage || 'en').startsWith('en')) return null;
+  if (!(await resumeCloudAudioContext())) return null;
   const controller = new AbortController();
   cloudTtsAbort = controller;
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (loginPassword) headers.Authorization = `Bearer ${loginPassword}`;
-    const response = await fetch('/api/tts', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ text: chunk }),
-      signal: controller.signal
-    });
-    if (response.status === 503) cloudVoiceOff = true;
-    if (!response.ok) return null;
-    const buffer = await cloudAudioContext.decodeAudioData(await response.arrayBuffer());
-    await cloudAudioContext.resume();
+    let encoded = await takePrefetchedCloudAudio(chunk, generation);
+    if (encoded === undefined) encoded = await fetchCloudTtsAudio(chunk, controller);
+    if (!encoded) return null;
+    const buffer = await cloudAudioContext.decodeAudioData(encoded);
     if (generation !== speechGeneration) return { played: false, error: 'canceled' };
     if (cloudAudioContext.state !== 'running') return null;
     return await new Promise((resolve) => {
@@ -954,16 +1067,29 @@ async function playCloudChunk(chunk, generation) {
       }
       const finish = (played, error = '') => {
         stopCloudAudioAnalyser();
+        try {
+          source.disconnect();
+        } catch {
+          // Disconnecting an already-finished source must never interrupt cleanup.
+        }
+        try {
+          analyser?.disconnect();
+        } catch {
+          // Disconnecting an already-finished analyser must never interrupt cleanup.
+        }
         resetSpeechBoundaryPulse();
         if (cloudAudioSource === source) cloudAudioSource = null;
         resolve({ played, error });
       };
       source.onended = () => finish(generation === speechGeneration, generation === speechGeneration ? '' : 'canceled');
       cloudAudioSource = source;
+      cloudVoiceHudActive = true;
+      updateVoiceReadout();
       setAssistantMode('speaking');
       scheduleSpeechInterruptionListener();
       startCloudAudioAnalyser(analyser, generation);
       source.start();
+      prefetchCloudChunk(nextChunk, generation);
     });
   } catch (error) {
     if (error?.name === 'AbortError' || generation !== speechGeneration) {
@@ -977,13 +1103,10 @@ async function playCloudChunk(chunk, generation) {
 }
 
 function unlockSpeechAudio() {
-  if (!speechSynthesisAvailable()) return Promise.resolve(false);
   try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (AudioContextClass) {
-      cloudAudioContext ||= new AudioContextClass();
-      void cloudAudioContext.resume();
-    }
+    ensureCloudAudioContext();
+    if (cloudAudioContext) void cloudAudioContext.resume();
+    if (!speechSynthesisAvailable()) return Promise.resolve(Boolean(cloudAudioContext));
     // A silent utterance during a real tap preserves iOS Safari's user activation.
     const primer = new SpeechSynthesisUtterance(' ');
     primer.volume = 0;
@@ -1367,10 +1490,20 @@ async function speak(message, options = {}) {
   }
 }
 
-async function playSpeechChunk(chunk, generation, voice) {
-  const cloud = await playCloudChunk(chunk, generation);
+function nextQueuedCloudChunk(chunks, index) {
+  if (index < chunks.length - 1) return chunks[index + 1];
+  const queued = speechSentenceQueue.snapshot()[0];
+  if (!queued) return '';
+  return chunkSpeechText(queued)[0] || '';
+}
+
+async function playSpeechChunk(chunk, generation, voice, nextChunk = '') {
+  const cloud = await playCloudChunk(chunk, generation, nextChunk);
   if (cloud) return cloud;
   if (generation !== speechGeneration) return { played: false, error: 'canceled' };
+  if (!speechSynthesisAvailable()) return { played: false, error: 'unavailable' };
+  cloudVoiceHudActive = false;
+  updateVoiceReadout(voice);
   return new Promise((resolve) => {
     const utterance = new SpeechSynthesisUtterance(chunk);
     if (voice) utterance.voice = voice;
@@ -1410,14 +1543,15 @@ async function playSpeechChunk(chunk, generation, voice) {
 
 async function playSpeech(spoken) {
   const generation = ++speechGeneration;
-  if (!speechSynthesisAvailable()) {
+  if (!speechPlaybackAvailable()) {
     setAssistantMode('error', 'BROWSER VOICE UNAVAILABLE');
     showToast('Spoken replies are unavailable in this browser.', 'error');
     return false;
   }
 
   try {
-    const voices = await loadSpeechVoices();
+    ensureCloudAudioContext();
+    const voices = speechSynthesisAvailable() ? await loadSpeechVoices() : [];
     if (generation !== speechGeneration) return false;
     const voice = resolveSpeechVoice(voices);
     updateVoiceReadout(voice);
@@ -1426,7 +1560,7 @@ async function playSpeech(spoken) {
 
     for (let index = 0; index < chunks.length; index += 1) {
       if (generation !== speechGeneration) return false;
-      const outcome = await playSpeechChunk(chunks[index], generation, voice);
+      const outcome = await playSpeechChunk(chunks[index], generation, voice, chunks[index + 1] || '');
       const played = Boolean(outcome?.played);
       if (!played) {
         if (generation === speechGeneration) {
@@ -1486,11 +1620,12 @@ async function pumpStreamingSpeech() {
   const generation = speechGeneration;
   let completed = false;
   try {
-    if (!speechSynthesisAvailable()) {
+    if (!speechPlaybackAvailable()) {
       speechSentenceQueue.cancel();
       return;
     }
-    const voices = await loadSpeechVoices();
+    ensureCloudAudioContext();
+    const voices = speechSynthesisAvailable() ? await loadSpeechVoices() : [];
     if (generation !== speechGeneration) {
       speechSentenceQueue.cancel();
       return;
@@ -1510,7 +1645,7 @@ async function pumpStreamingSpeech() {
           speechSentenceQueue.cancel();
           return;
         }
-        const outcome = await playSpeechChunk(chunks[index], generation, voice);
+        const outcome = await playSpeechChunk(chunks[index], generation, voice, nextQueuedCloudChunk(chunks, index));
         if (!outcome?.played) {
           speechSentenceQueue.cancel();
           return;
@@ -2127,6 +2262,10 @@ function populateVoiceSelect() {
 }
 
 function updateVoiceReadout(voice = resolveSpeechVoice(cachedSpeechVoices)) {
+  if (cloudVoiceHudActive && !cloudVoiceOff) {
+    setText('voice-readout', `VOICE · ${CLOUD_VOICE_READOUT}`);
+    return;
+  }
   const resolved = voice || resolveSpeechVoice(cachedSpeechVoices);
   const english = String(voiceLanguage).toLowerCase().startsWith('en');
   const label = resolved?.name || (english ? (voiceName || 'AUTO') : 'AUTO');
