@@ -1982,12 +1982,15 @@ async function talk(message) {
         return;
       }
       cancelStreamingRender();
-      consumeStreamingSpeech('', true);
-      if (!donePayload && !String(streamedReplyText || '').trim()) {
+      if (!donePayload) {
+        const hadPartialReply = Boolean(String(streamedReplyText || '').trim());
+        cancelSpeechPlayback();
         chatStreamActive = false;
         setStreamingCursor(false);
         lastTurnFailed = true;
-        const failureReply = 'The chat stream ended before a reply arrived. Please try again.';
+        const failureReply = hadPartialReply
+          ? 'The chat stream ended before the reply finished. Please try again.'
+          : 'The chat stream ended before a reply arrived. Please try again.';
         if (voiceSessionActive) await respond(failureReply, { recordLastReply: false });
         else respond(failureReply, { recordLastReply: false });
         syncResponseActions();
@@ -1997,6 +2000,7 @@ async function talk(message) {
         }
         return;
       }
+      consumeStreamingSpeech('', true);
       data = donePayload && typeof donePayload === 'object' ? donePayload : { reply: streamedReplyText };
     }
 
