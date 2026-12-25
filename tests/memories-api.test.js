@@ -8,6 +8,7 @@ import {
   listMemories,
   MAX_MEMORIES,
   OWNER_ID,
+  replaceMemories,
   upsertMemories
 } from "../lib/memory-store.js";
 import { createD1Mock } from "./d1-mock.js";
@@ -409,6 +410,79 @@ test("memory store sanitises input, bounds reads, and writes through db.batch", 
   assert.equal(saved.memories.length, 1);
   assert.equal(db.batchCalls, 1);
   assert.equal((await listMemories(db))[0].id, sampleMemory.id);
+});
+
+test("POST /api/memories with replace atomically clears and inserts in one D1 batch", async () => {
+  const db = createD1Mock();
+  const env = envWith(db);
+  await onRequestPost({
+    request: makeRequest("/api/memories", {
+      method: "POST",
+      body: {
+        memories: [
+          { id: "old-1", text: "Old fact one", category: "general" },
+          { id: "old-2", text: "Old fact two", category: "work" }
+        ]
+      }
+    }),
+    env
+  });
+  db.memories.push({
+    id: "other-owner",
+    owner_id: "someone-else",
+    category: "knowledge",
+    content: "Should stay hidden",
+    canonical_hash: "abc",
+    metadata_json: "{}",
+    pinned: 0,
+    created_at: "2026-12-24T00:00:00.000Z",
+    updated_at: "2026-12-24 00:00:00",
+    deleted_at: null,
+    rowid: 99
+  });
+  const beforeBatch = db.batchCalls;
+  const replaced = await onRequestPost({
+    request: makeRequest("/api/memories", {
+      method: "POST",
+      body: {
+        replace: true,
+        memories: [
+          { id: "new-1", text: "Restored fact", category: "personal", pinned: true, createdAt: 3 }
+        ]
+      }
+    }),
+    env
+  });
+  assert.equal(replaced.status, 200);
+  const payload = await replaced.json();
+  assert.equal(payload.replaced, true);
+  assert.deepEqual(payload.memories.map((item) => item.text), ["Restored fact"]);
+  assert.equal(payload.memories[0].pinned, true);
+  assert.equal(db.batchCalls, beforeBatch + 1);
+  assert.equal(db.memories.filter((item) => item.owner_id === OWNER_ID).map((item) => item.id).join(","), "new-1");
+  assert.equal(db.memories.some((item) => item.owner_id === "someone-else"), true);
+
+  const emptied = await onRequestPost({
+    request: makeRequest("/api/memories", {
+      method: "POST",
+      body: { replace: true, memories: [] }
+    }),
+    env
+  });
+  assert.equal(emptied.status, 200);
+  assert.deepEqual((await emptied.json()).memories, []);
+});
+
+test("replaceMemories writes the clear and inserts through a single db.batch", async () => {
+  const db = createD1Mock();
+  await upsertMemories(db, sampleMemory);
+  const before = db.batchCalls;
+  const replaced = await replaceMemories(db, [
+    { id: "mem-berlin", text: "Lives in Berlin", category: "personal", pinned: false, createdAt: 2 }
+  ]);
+  assert.equal(replaced.replaced, true);
+  assert.equal(db.batchCalls, before + 1);
+  assert.deepEqual(replaced.memories.map((item) => item.text), ["Lives in Berlin"]);
 });
 
 test("upsertMemories loads existing active rows with a single SELECT", async () => {

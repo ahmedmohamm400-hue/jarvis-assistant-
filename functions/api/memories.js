@@ -12,6 +12,7 @@ import {
   clearMemories,
   deleteMemory,
   listMemories,
+  replaceMemories,
   upsertMemories
 } from "../../lib/memory-store.js";
 
@@ -184,6 +185,10 @@ export async function onRequestPost({ request, env = {} }) {
     if (parsed.error) return parsed.error;
     const payload = memoriesFromBody(parsed.body);
     if (!payload) return json({ error: "Send one memory or a memories array." }, 400);
+    if (parsed.body.replace === true) {
+      const memories = payload.batch ? payload.value : [payload.value];
+      return json(await replaceMemories(env.JARVIS_DB, memories));
+    }
     if (payload.batch && parsed.body.importLocal === true && payload.value.length === 0) {
       return json({ imported: false, memories: await listMemories(env.JARVIS_DB) });
     }

@@ -54,6 +54,9 @@ test("saved conversation history is restored after login and shown in the chat U
   assert.match(js, /HISTORY_IMPORTED_STORAGE_KEY/);
   assert.match(js, /storage\.set\(HISTORY_IMPORTED_STORAGE_KEY, true\)/);
   assert.match(js, /body\.textContent = item\.content/);
+  assert.match(js, /item\.role === 'assistant'/);
+  assert.match(js, /conversation-text conversation-md/);
+  assert.match(js, /renderMarkdown\(body, item\.content\)/);
   assert.match(js, /applyLocalConversationFallback\(\)/);
   assert.doesNotMatch(js, /conversation-log[\s\S]{0,400}innerHTML/);
 });
@@ -161,7 +164,7 @@ test("talk ignores stale turns and streamed speech waiters resolve on early pump
   const talk = js.slice(js.indexOf("async function talk(message)"), js.indexOf("bind('login-form', 'submit'"));
   const pump = js.slice(js.indexOf("async function pumpStreamingSpeech("), js.indexOf("function enqueueStreamingSpeech("));
   assert.match(talk, /if \(turn !== chatTurnGeneration\) return;/);
-  assert.match(talk, /catch \(error\) \{\s+if \(turn !== chatTurnGeneration\) return;\s+chatStreamActive = false;/);
+  assert.match(talk, /catch \(error\) \{\s+if \(turn !== chatTurnGeneration\) return;\s+cancelStreamingRender\(\);\s+chatStreamActive = false;/);
   assert.match(talk, /chatStreamActive = false;\s+const alreadySpokeStream = streamingSpeechStarted;\s+if \(turn === chatTurnGeneration\) releaseIdleStreamingSpeech\(\);/);
   assert.match(talk, /if \(speakReplies && alreadySpokeStream\)/);
   assert.match(js, /function releaseIdleStreamingSpeech\(\)/);
@@ -326,9 +329,11 @@ test("memory vault boot waits for health before restoring and does not race a se
 
 test("memory vault surfaces D1 sync failures and toggles the HUD badge", () => {
   const js = readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(html, /id="memory-sync-badge">LOCAL</);
+  assert.match(html, /id="memory-sync-badge"[^>]*>LOCAL</);
+  assert.match(html, /data-memory-sync-badge>LOCAL</);
   assert.match(js, /function setMemorySyncBadge\(synced\)/);
-  assert.match(js, /setText\('memory-sync-badge', synced === true \? 'SYNCED' : 'LOCAL'\)/);
+  assert.match(js, /querySelectorAll\('\[data-memory-sync-badge\], \.memory-sync-badge'\)/);
+  assert.match(js, /synced === true \? 'SYNCED' : 'LOCAL'/);
   const upsert = js.slice(js.indexOf("async function syncMemoryUpsert("), js.indexOf("async function syncRestoredMemories("));
   assert.match(upsert, /showToast\(error\?\.message \|\| 'I could not sync that memory to the server\.', 'error'\)/);
   assert.match(upsert, /setMemorySyncBadge\(true\)/);
@@ -371,8 +376,9 @@ test("backup restore clears existing keys and checks every storage write", () =>
   assert.match(js, /const memoriesSynced = await syncRestoredMemories\(Array\.isArray\(values\.memories\) \? values\.memories : \[\]\);/);
   assert.match(js, /if \(!memoriesSynced\) return;/);
   const restoreSync = js.slice(js.indexOf("async function syncRestoredMemories("), js.indexOf("async function syncMemoryDelete("));
-  assert.match(restoreSync, /\/api\/memories\?all=1/);
-  assert.match(restoreSync, /JSON\.stringify\(\{ memories: restored \}\)/);
+  assert.match(restoreSync, /JSON\.stringify\(\{ memories: restored, replace: true \}\)/);
+  assert.match(restoreSync, /MEMORIES_IMPORTED_STORAGE_KEY, false/);
+  assert.doesNotMatch(restoreSync, /\/api\/memories\?all=1/);
   assert.match(restoreSync, /showToast\(error\?\.message \|\| 'I could not sync restored memories to the server\.', 'error'\)/);
 });
 

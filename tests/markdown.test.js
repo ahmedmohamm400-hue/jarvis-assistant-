@@ -210,6 +210,17 @@ test("copyHudCode reports clipboard failure without throwing", async () => {
   assert.equal(button.textContent, "Copy failed");
 });
 
+test("keeps spaced asterisk multiplication as plain text", () => {
+  const blocks = parseMarkdown("2 * 3 * 4");
+  assert.equal(blocks[0].type, "paragraph");
+  assert.deepEqual(blocks[0].children, [{ type: "text", value: "2 * 3 * 4" }]);
+  const { container } = render("2 * 3 * 4");
+  assert.equal(tags(container, "EM").length, 0);
+  assert.equal(container.textContent, "2 * 3 * 4");
+  const italic = parseMarkdown("Use *italic* here.");
+  assert.equal(italic[0].children.some((node) => node.type === "em"), true);
+});
+
 test("markdown renderer never uses HTML injection APIs and stays wired into streamed HUD replies", () => {
   assert.doesNotMatch(markdownUtils, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
   assert.match(markdownUtils, /document\.createElement|doc\.createElement/);
@@ -217,6 +228,9 @@ test("markdown renderer never uses HTML injection APIs and stays wired into stre
   assert.match(markdownUtils, /new URL\(/);
   assert.match(main, /from '\.\/markdown-utils\.js'/);
   assert.match(main, /function renderStreamingResponse\(message\) \{[\s\S]*renderMarkdown\(element, String\(message \?\? ''\)\)/);
+  assert.match(main, /function scheduleStreamingRender\(message\) \{[\s\S]*requestAnimationFrame/);
+  assert.match(main, /scheduleStreamingRender\(streamedReplyText\)/);
+  assert.match(main, /cancelStreamingRender\(\)/);
   assert.match(main, /function renderResponse\(message, sources = \[\]\) \{[\s\S]*renderMarkdown\(element, String\(message \?\? ''\)\)/);
   assert.match(main, /element\.dataset\.streaming = 'true'/);
   assert.match(html, /<div id="response" class="response"/);

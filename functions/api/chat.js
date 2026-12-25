@@ -484,6 +484,16 @@ function geminiHasThoughtDelta(payload) {
   return Array.isArray(parts) && parts.some((part) => part?.thought === true && typeof part?.text === "string" && part.text);
 }
 
+function isReadableStreamLike(value) {
+  return Boolean(value && typeof value.getReader === "function");
+}
+
+function workersAiDeltaToken(payload) {
+  if (typeof payload?.response === "string") return payload.response;
+  if (typeof payload?.result?.response === "string") return payload.result.response;
+  return "";
+}
+
 function parseSseBlocks(buffer, flush = false) {
   const source = String(buffer || "");
   const blocks = source.split(/\r?\n\r?\n/);
@@ -737,6 +747,146 @@ async function streamWithGemini({ env, systemPrompt, history, userContent, timeo
   }
 }
 
+async function consumeWorkersAiSse({ stream, timeoutMs, deadline, onToken, signal }) {
+  if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  if (signal?.aborted) throw cancelledStreamError();
+  let timer = null;
+  let producedTokens = false;
+  let timedOut = false;
+  let reply = "";
+  let usage = null;
+  let reader = null;
+
+  const abortUpstream = () => {
+    timedOut = true;
+    if (reader) {
+      try { reader.cancel(); } catch { /* reader may already be closed */ }
+    }
+  };
+  const unbind = bindAbortSignal(signal, abortUpstream);
+
+  const armTimer = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(abortUpstream, Math.max(0, ms));
+  };
+  armTimer(timeoutMs);
+
+  const consumeEvents = (events) => {
+    for (const data of events) {
+      if (data === "[DONE]") continue;
+      let payload;
+      try { payload = JSON.parse(data); }
+      catch { continue; }
+      usage = cleanUsage(payload?.usage || payload?.result?.usage) || usage;
+      const token = workersAiDeltaToken(payload);
+      if (!token) continue;
+      if (!producedTokens) {
+        producedTokens = true;
+        armTimer(remainingMs(deadline));
+      }
+      reply += token;
+      if (typeof onToken === "function") onToken(token);
+    }
+  };
+
+  try {
+    reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+
+    while (true) {
+      if (signal?.aborted) throw cancelledStreamError();
+      if (remainingMs(deadline) < 1) {
+        if (reader) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+        }
+        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
+        break;
+      }
+      const { value, done } = await reader.read();
+      if (done) {
+        sseBuffer += typeof value === "string" ? value : decoder.decode();
+        consumeEvents(parseSseBlocks(sseBuffer, true).events);
+        break;
+      }
+      sseBuffer += typeof value === "string" ? value : decoder.decode(value, { stream: true });
+      const parsed = parseSseBlocks(sseBuffer);
+      sseBuffer = parsed.rest;
+      consumeEvents(parsed.events);
+      if (producedTokens) armTimer(remainingMs(deadline));
+    }
+
+    const trimmed = reply.trim();
+    if (!trimmed) {
+      if (timedOut) throw timeoutError("The AI service took too long to respond. Please try again.");
+      throw providerError("The AI service returned an empty response. Please try again.");
+    }
+    return { reply: trimmed, usage, provider: "workers-ai" };
+  } catch (error) {
+    if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
+    if (timedOut || error?.name === "AbortError") {
+      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "workers-ai" };
+      throw timeoutError("The AI service took too long to respond. Please try again.");
+    }
+    if (producedTokens) {
+      error.producedTokens = true;
+      error.partialReply = reply.trim();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    unbind();
+    if (reader) {
+      try { reader.releaseLock(); } catch { /* cancelled readers cannot always release */ }
+    }
+  }
+}
+
+async function streamWithWorkersAi({ env, messages, timeoutMs, deadline, onToken, signal }) {
+  if (timeoutMs < 1_000) throw timeoutError("The AI service took too long to respond. Please try again.");
+  if (signal?.aborted) throw cancelledStreamError();
+
+  if (typeof env.AI?.run === "function") {
+    let timer;
+    let unbind = () => {};
+    try {
+      const result = await Promise.race([
+        env.AI.run(WORKERS_AI_MODEL, { messages, max_tokens: MAX_COMPLETION_TOKENS, stream: true }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(timeoutError("The AI service took too long to respond. Please try again.")), timeoutMs);
+        }),
+        new Promise((_, reject) => {
+          unbind = bindAbortSignal(signal, () => reject(cancelledStreamError()));
+        })
+      ]);
+      const stream = isReadableStreamLike(result)
+        ? result
+        : (isReadableStreamLike(result?.body) ? result.body : null);
+      if (!stream) {
+        const reply = workersAiReply(result);
+        if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
+        if (typeof onToken === "function") onToken(reply);
+        return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
+      }
+      return await consumeWorkersAiSse({
+        stream,
+        timeoutMs: remainingMs(deadline),
+        deadline,
+        onToken,
+        signal
+      });
+    } finally {
+      clearTimeout(timer);
+      unbind();
+    }
+  }
+
+  const result = await completeWithWorkersAi({ env, messages, timeoutMs, signal });
+  if (signal?.aborted) throw cancelledStreamError();
+  if (typeof onToken === "function") onToken(result.reply);
+  return result;
+}
+
 async function completeChatStreaming({ env, systemPrompt, history, userContent, message, researching, onToken, signal }) {
   const deadline = Date.now() + CHAT_TIMEOUT_MS;
   const messages = [
@@ -798,14 +948,20 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
 
   if (workersAiConfigured(env)) {
     try {
-      const result = await completeWithWorkersAi({
-        env, messages, timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS), signal
+      return await streamWithWorkersAi({
+        env,
+        messages,
+        timeoutMs: providerTimeoutMs(deadline, CHAT_PROVIDER_TIMEOUT_MS),
+        deadline,
+        onToken,
+        signal
       });
-      if (signal?.aborted) throw cancelledStreamError();
-      if (typeof onToken === "function") onToken(result.reply);
-      return result;
     } catch (error) {
       if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
+      if (error?.producedTokens && error.partialReply) {
+        return { reply: error.partialReply, usage: null, provider: "workers-ai" };
+      }
+      if (error?.producedTokens) throw error;
       lastError = error;
     }
   }

@@ -126,6 +126,12 @@ test("Google Fonts load once from the document head", () => {
   assert.doesNotMatch(css, /fonts\.googleapis\.com/);
 });
 
+test("short phones keep markdown replies scrollable inside the response shell", () => {
+  assert.match(css, /@media \(max-height: 700px\) and \(max-width: 760px\) \{[\s\S]*\.command-panel \.response-shell \{[^}]*max-height:160px;[^}]*overflow-y:auto;/);
+  assert.match(css, /\.conversation-md\{white-space:normal;min-width:0;max-width:100%\}/);
+  assert.match(css, /\.conversation-turn\{display:grid;gap:3px;min-width:0\}/);
+});
+
 test("desktop sidebar can scroll so appearance controls stay reachable", () => {
   assert.match(css, /\.sidebar\{max-height:100dvh;overflow-y:auto;overscroll-behavior:contain\}/);
 });
