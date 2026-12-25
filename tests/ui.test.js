@@ -247,7 +247,7 @@ test("voice conversations use browser speech synthesis and fail gracefully when 
   assert.match(js, /if \(speechSynthesisBusy\(\)\) window\.speechSynthesis\.cancel\(\)/);
   assert.match(js, /Spoken replies are unavailable in this browser\./);
   assert.match(js, /window\.speechSynthesis\.speak\(utterance\)/);
-  assert.doesNotMatch(js, /\/api\/tts|ElevenLabs/);
+  assert.doesNotMatch(js, /ElevenLabs|GOOGLE_TTS_API_KEY/);
   assert.match(js, /Authorization: `Bearer \$\{loginPassword\}`/);
   assert.match(html, /id="login-password"/);
 });

@@ -862,9 +862,47 @@ function speechSynthesisAvailable() {
   return 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
 }
 
+let cloudAudioContext = null;
+let cloudAudioSource = null;
+let cloudVoiceOff = false;
+
+// Returns null when the browser voice should be used instead.
+async function playCloudChunk(chunk, generation) {
+  if (cloudVoiceOff || !cloudAudioContext || !String(voiceLanguage || 'en').startsWith('en')) return null;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (loginPassword) headers.Authorization = `Bearer ${loginPassword}`;
+    const response = await fetch('/api/tts', { method: 'POST', headers, body: JSON.stringify({ text: chunk }) });
+    if (response.status === 503) cloudVoiceOff = true;
+    if (!response.ok) return null;
+    const buffer = await cloudAudioContext.decodeAudioData(await response.arrayBuffer());
+    await cloudAudioContext.resume();
+    if (generation !== speechGeneration) return { played: false, error: 'canceled' };
+    if (cloudAudioContext.state !== 'running') return null;
+    return await new Promise((resolve) => {
+      const source = cloudAudioContext.createBufferSource();
+      source.buffer = buffer;
+      source.connect(cloudAudioContext.destination);
+      source.onended = () => resolve({ played: generation === speechGeneration, error: '' });
+      cloudAudioSource = source;
+      setAssistantMode('speaking');
+      scheduleSpeechInterruptionListener();
+      source.start();
+    });
+  } catch (error) {
+    console.warn('Cloud voice unavailable.', error);
+    return null;
+  }
+}
+
 function unlockSpeechAudio() {
   if (!speechSynthesisAvailable()) return Promise.resolve(false);
   try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (AudioContextClass) {
+      cloudAudioContext ||= new AudioContextClass();
+      void cloudAudioContext.resume();
+    }
     // A silent utterance during a real tap preserves iOS Safari's user activation.
     const primer = new SpeechSynthesisUtterance(' ');
     primer.volume = 0;
@@ -1177,6 +1215,8 @@ function cancelSpeechPlayback() {
   notifyStreamingSpeechWaiters();
   stopSpeechInterruptionListener();
   resetSpeechBoundaryPulse();
+  cloudAudioSource?.stop();
+  cloudAudioSource = null;
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   updateVoiceButton();
 }
@@ -1221,7 +1261,10 @@ async function speak(message, options = {}) {
   }
 }
 
-function playSpeechChunk(chunk, generation, voice) {
+async function playSpeechChunk(chunk, generation, voice) {
+  const cloud = await playCloudChunk(chunk, generation);
+  if (cloud) return cloud;
+  if (generation !== speechGeneration) return { played: false, error: 'canceled' };
   return new Promise((resolve) => {
     const utterance = new SpeechSynthesisUtterance(chunk);
     if (voice) utterance.voice = voice;
