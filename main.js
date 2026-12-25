@@ -974,6 +974,7 @@ let cloudPrefetch = null;
 let cloudAudioFrame = 0;
 const CLOUD_VOICE_READOUT = 'NEURAL2-B (CLOUD)';
 const CLOUD_RATE_LIMIT_BACKOFF_MS = 5_000;
+const CLOUD_AUDIO_RESUME_TIMEOUT_MS = 700;
 
 function stopCloudAudioAnalyser() {
   if (cloudAudioFrame) {
@@ -989,14 +990,27 @@ function ensureCloudAudioContext() {
   return cloudAudioContext;
 }
 
+function cloudVoiceUsesBrowserSelection() {
+  return Boolean(String(voiceName || '').trim());
+}
+
 async function resumeCloudAudioContext() {
   const context = ensureCloudAudioContext();
   if (!context) return false;
   if (context.state !== 'running') {
+    let resumeTimer = null;
     try {
-      await context.resume();
+      const timedOut = await Promise.race([
+        Promise.resolve(context.resume()).then(() => false, () => false),
+        new Promise((resolve) => {
+          resumeTimer = window.setTimeout(() => resolve(true), CLOUD_AUDIO_RESUME_TIMEOUT_MS);
+        })
+      ]);
+      if (timedOut) return false;
     } catch {
       return false;
+    } finally {
+      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
     }
   }
   return context.state === 'running';
@@ -1090,6 +1104,7 @@ async function fetchCloudTtsAudio(chunk, controller) {
 function canPrefetchCloudChunk() {
   return !cloudVoiceOff
     && !cloudVoiceCooldownActive()
+    && !cloudVoiceUsesBrowserSelection()
     && cloudAudioContext?.state === 'running'
     && String(voiceLanguage || 'en').startsWith('en');
 }
@@ -1124,7 +1139,7 @@ async function takePrefetchedCloudAudio(chunk, generation) {
 
 // Returns null when the browser voice should be used instead.
 async function playCloudChunk(chunk, generation, nextChunk = '') {
-  if (cloudVoiceOff || cloudVoiceCooldownActive() || !String(voiceLanguage || 'en').startsWith('en')) return null;
+  if (cloudVoiceOff || cloudVoiceCooldownActive() || cloudVoiceUsesBrowserSelection() || !String(voiceLanguage || 'en').startsWith('en')) return null;
   if (!(await resumeCloudAudioContext())) return null;
   const controller = new AbortController();
   cloudTtsAbort = controller;
@@ -2372,7 +2387,7 @@ function populateVoiceSelect() {
 
 function updateVoiceReadout(voice = resolveSpeechVoice(cachedSpeechVoices)) {
   const english = String(voiceLanguage).toLowerCase().startsWith('en');
-  if (cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive() && english) {
+  if (cloudVoiceHudActive && !cloudVoiceOff && !cloudVoiceCooldownActive() && !cloudVoiceUsesBrowserSelection() && english) {
     setText('voice-readout', `VOICE · ${CLOUD_VOICE_READOUT}`);
     return;
   }
@@ -3312,3 +3327,15 @@ applyLocalConversationFallback();
 void syncChatAccessFromHealth();
 renderMemories(); renderNotes(); renderGoals(); renderHabits(); renderJournal(); renderFocus();
 window.addEventListener('pagehide', () => { if (focusActive) { focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)); persistFocus(); } stopFocusInterval(); });
+window.addEventListener('pageshow', () => {
+  startReminderChecks();
+  if (!focusActive) return;
+  focusRemaining = Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000));
+  stopFocusInterval();
+  if (focusRemaining <= 0) {
+    finishFocus();
+    return;
+  }
+  focusInterval = window.setInterval(tickFocus, 250);
+  tickFocus();
+});

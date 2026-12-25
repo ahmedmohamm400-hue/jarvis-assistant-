@@ -452,3 +452,96 @@ test("persisted pagehide pauses the orb and pageshow restarts it without droppin
     if (previous.performance) globalThis.performance = previous.performance;
   }
 });
+
+test("pageshow restarts reminder checks and the active Focus Studio interval after bfcache", () => {
+  assert.match(main, /window\.addEventListener\('pageshow', \(\) => \{\s+startReminderChecks\(\);/);
+  assert.match(main, /if \(!focusActive\) return;\s+focusRemaining = Math\.max\(0, Math\.ceil\(\(focusEndsAt - Date\.now\(\)\) \/ 1000\)\);\s+stopFocusInterval\(\);/);
+
+  const reminderStart = main.indexOf("function startReminderChecks(");
+  const reminderEnd = main.indexOf("document.addEventListener('visibilitychange'");
+  const reminderHideStart = main.indexOf("window.addEventListener('pagehide', () => {\n  if (reminderTimer !== null)");
+  const reminderHideEnd = main.indexOf("if (typeof reducedMotionQuery.addEventListener");
+  const stopFocusStart = main.indexOf("function stopFocusInterval(");
+  const stopFocusEnd = main.indexOf("function finishFocus(");
+  const restoreStart = main.indexOf("window.addEventListener('pagehide', () => { if (focusActive)");
+  assert.ok(reminderStart >= 0 && reminderEnd > reminderStart);
+  assert.ok(reminderHideStart >= 0 && reminderHideEnd > reminderHideStart);
+  assert.ok(stopFocusStart >= 0 && stopFocusEnd > stopFocusStart);
+  assert.ok(restoreStart >= 0);
+
+  const intervals = new Map();
+  let nextInterval = 1;
+  const listeners = { pagehide: [], pageshow: [] };
+  const window = {
+    setInterval(callback, ms) {
+      const id = nextInterval;
+      nextInterval += 1;
+      intervals.set(id, { callback, ms });
+      return id;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+    addEventListener(type, handler) {
+      (listeners[type] ||= []).push(handler);
+    }
+  };
+  const reminderChecks = [];
+  const focusTicks = [];
+  const context = {
+    window,
+    reminderTimer: null,
+    voiceSessionActive: true,
+    voiceInputPending: true,
+    voiceRestartTimer: null,
+    recognition: null,
+    checkDueReminders() {
+      reminderChecks.push(Date.now());
+    },
+    cancelSpeechPlayback() {},
+    stopListeningAudioMonitor: async () => {},
+    focusActive: true,
+    focusEndsAt: Date.now() + 90_000,
+    focusRemaining: 12,
+    focusInterval: null,
+    persistFocus() {},
+    finishFocus() {
+      context.focusActive = false;
+    },
+    tickFocus() {
+      focusTicks.push(context.focusRemaining);
+      context.focusRemaining = Math.max(0, Math.ceil((context.focusEndsAt - Date.now()) / 1000));
+    }
+  };
+
+  vm.runInNewContext(
+    `${main.slice(reminderStart, reminderEnd)}
+     ${main.slice(reminderHideStart, reminderHideEnd)}
+     ${main.slice(stopFocusStart, stopFocusEnd)}
+     ${main.slice(restoreStart)}
+     this.startReminderChecks = startReminderChecks;
+     this.stopFocusInterval = stopFocusInterval;`,
+    context
+  );
+
+  context.startReminderChecks();
+  context.focusInterval = window.setInterval(context.tickFocus, 250);
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 15_000).length, 1);
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 250).length, 1);
+
+  for (const handler of listeners.pagehide) handler({ persisted: true });
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 15_000).length, 0, "pagehide must stop reminder checks");
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 250).length, 0, "pagehide must stop the Focus Studio interval");
+
+  const beforeShow = Date.now();
+  for (const handler of listeners.pageshow) handler({ persisted: true });
+  assert.equal(reminderChecks.length >= 2, true, "pageshow must restart reminder checks");
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 15_000).length, 1, "pageshow must restore a single reminder interval");
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 250).length, 1, "pageshow must restore a single Focus Studio interval");
+  assert.ok(context.focusRemaining >= 89 && context.focusRemaining <= 90, "pageshow must recompute focusRemaining from focusEndsAt");
+  assert.ok(beforeShow <= Date.now());
+
+  for (const handler of listeners.pageshow) handler({ persisted: true });
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 15_000).length, 1, "repeat pageshow must not duplicate reminder intervals");
+  assert.equal([...intervals.values()].filter((timer) => timer.ms === 250).length, 1, "repeat pageshow must not duplicate Focus Studio intervals");
+});
