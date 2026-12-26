@@ -486,11 +486,11 @@ test("prefetches at most one next cloud chunk and aborts that prefetch on cancel
   assert.match(player, /takePrefetchedCloudAudio\(chunk, generation\)/);
   const stop = mainJs.slice(mainJs.indexOf("function stopCloudPlayback("), mainJs.indexOf("function cloudTtsHeaders("));
   assert.match(stop, /abortCloudPrefetch\(\)/);
-  assert.match(mainJs, /function abortCloudPrefetch\(\) \{[\s\S]*cloudPrefetch\.controller\.abort\(\)/);
+  assert.match(mainJs, /function abortCloudPrefetch\(generation\) \{[\s\S]*cloudPrefetch\.controller\.abort\(\)/);
   assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, null, chunks\[index \+ 1\] \|\| ''\)/);
   assert.match(mainJs, /playSpeechChunk\(chunks\[index\], generation, null, nextQueuedCloudChunk\(chunks, index\)\)/);
   const enqueue = mainJs.slice(mainJs.indexOf("function enqueueStreamingSpeech("), mainJs.indexOf("function streamingSpeechIsIdle("));
-  assert.match(enqueue, /if \(cloudAudioSource && !cloudPrefetch && canPrefetchCloudChunk\(\)\) \{\s+prefetchCloudChunk\(chunkSpeechText\(spoken\)\[0\], speechGeneration\);/);
+  assert.match(enqueue, /if \(cloudAudioSource && !cloudPrefetch && canPrefetchCloudChunk\(\)\) \{\s+const queued = peekCoalescedQueuedSpeech\(\) \|\| spoken;\s+prefetchCloudChunk\(chunkSpeechText\(queued\)\[0\], speechGeneration\);/);
 });
 
 test("HUD readout shows Neural2-B for cloud playback and the browser voice on fallback", () => {
@@ -741,6 +741,8 @@ test("explicit #voice-output selection skips Cloud TTS, prefetch, and the Neural
       return null;
     },
     resolveSpeechVoice: (voices) => (Array.isArray(voices) ? voices[0] : null),
+    speechGeneration: 1,
+    linkCloudPrefetchAbort() {},
     setText(id, value) {
       if (id === "voice-readout") readout.text = value;
     }
@@ -816,6 +818,8 @@ test("stale or language-mismatched voiceName still allows Cloud Neural2-B TTS", 
       return null;
     },
     resolveSpeechVoice: () => ({ name: "Daniel", lang: "en-GB" }),
+    speechGeneration: 1,
+    linkCloudPrefetchAbort() {},
     setText(id, value) {
       if (id === "voice-readout") readout.text = value;
     }

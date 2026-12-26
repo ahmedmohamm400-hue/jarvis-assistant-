@@ -307,6 +307,96 @@ test("falls back gracefully when Web Audio, getUserMedia, or permission is absen
   assert.deepEqual(denied.stopped, []);
 });
 
+test("hanging AudioContext.resume times out and stops microphone tracks", async () => {
+  const graph = createFakeAudioGraph();
+  graph.AudioContextCtor = class HangingAudioContext {
+    constructor() {
+      this.state = "suspended";
+    }
+    resume() {
+      return new Promise(() => {});
+    }
+    createAnalyser() { throw new Error("analyser must not start after a resume timeout"); }
+    createMediaStreamSource() { throw new Error("source must not start after a resume timeout"); }
+    async suspend() { this.state = "suspended"; }
+    async close() { this.state = "closed"; }
+  };
+  const session = await createMicAudioMonitor({
+    mediaDevices: graph.mediaDevices,
+    AudioContextCtor: graph.AudioContextCtor,
+    requestAnimationFrame: graph.requestAnimationFrame,
+    cancelAnimationFrame: graph.cancelAnimationFrame,
+    now: graph.now,
+    resumeTimeoutMs: 20
+  });
+  assert.equal(session.active, false);
+  assert.deepEqual(graph.stopped, ["track"]);
+});
+
+test("cancelling during a hanging resume stops microphone tracks", async () => {
+  const graph = createFakeAudioGraph();
+  let resumeStarted = false;
+  graph.AudioContextCtor = class HangingAudioContext {
+    constructor() {
+      this.state = "suspended";
+    }
+    resume() {
+      resumeStarted = true;
+      return new Promise(() => {});
+    }
+    createAnalyser() { throw new Error("analyser must not start after cancel"); }
+    createMediaStreamSource() { throw new Error("source must not start after cancel"); }
+    async suspend() { this.state = "suspended"; }
+    async close() { this.state = "closed"; }
+  };
+
+  let liveSession = null;
+  const pending = createMicAudioMonitor({
+    mediaDevices: graph.mediaDevices,
+    AudioContextCtor: graph.AudioContextCtor,
+    requestAnimationFrame: graph.requestAnimationFrame,
+    cancelAnimationFrame: graph.cancelAnimationFrame,
+    now: graph.now,
+    resumeTimeoutMs: 200,
+    onSession(session) {
+      liveSession = session;
+    }
+  });
+
+  for (let attempt = 0; attempt < 20 && (!liveSession || !resumeStarted); attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.ok(liveSession, "cleanup must be registered before resume hangs");
+  assert.equal(resumeStarted, true);
+  await liveSession.stop();
+  assert.deepEqual(graph.stopped, ["track"]);
+  const session = await pending;
+  assert.equal(session.active, false);
+});
+
+test("AudioContext.resume rejection stops microphone tracks", async () => {
+  const graph = createFakeAudioGraph();
+  graph.AudioContextCtor = class RejectingAudioContext {
+    constructor() {
+      this.state = "suspended";
+    }
+    resume() {
+      return Promise.reject(new Error("resume failed"));
+    }
+    async suspend() { this.state = "suspended"; }
+    async close() { this.state = "closed"; }
+  };
+  const session = await createMicAudioMonitor({
+    mediaDevices: graph.mediaDevices,
+    AudioContextCtor: graph.AudioContextCtor,
+    requestAnimationFrame: graph.requestAnimationFrame,
+    cancelAnimationFrame: graph.cancelAnimationFrame,
+    now: graph.now
+  });
+  assert.equal(session.active, false);
+  assert.deepEqual(graph.stopped, ["track"]);
+});
+
 test("reduced motion never opens the microphone analyser", async () => {
   let requested = false;
   const session = await createMicAudioMonitor({

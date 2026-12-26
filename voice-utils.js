@@ -263,10 +263,26 @@ export function clampSpeechPitch(value, fallback = JARVIS_SPEECH_PITCH) {
   return Math.min(JARVIS_SPEECH_PITCH_MAX, Math.max(JARVIS_SPEECH_PITCH_MIN, Math.round(pitch * 100) / 100));
 }
 
+function lastSpeakableSentenceBoundary(text) {
+  const slice = String(text ?? '');
+  let sentenceStart = 0;
+  let boundary = -1;
+  for (let index = 0; index < slice.length; index += 1) {
+    const character = slice[index];
+    if (character !== '.' && character !== '!' && character !== '?') continue;
+    if (character === '.' && isProtectedSentencePeriod(slice, index, sentenceStart)) continue;
+    const next = slice[index + 1];
+    if (next !== undefined && !/\s/.test(next)) continue;
+    boundary = index;
+    sentenceStart = index + 1;
+  }
+  return boundary;
+}
+
 function truncateSpeechAtSentence(text, maxLength) {
   if (text.length <= maxLength) return text;
   const slice = text.slice(0, maxLength);
-  const boundary = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '), slice.lastIndexOf('.'), slice.lastIndexOf('!'), slice.lastIndexOf('?'));
+  const boundary = lastSpeakableSentenceBoundary(slice);
   if (boundary >= Math.floor(maxLength * 0.45)) return slice.slice(0, boundary + 1).trim();
   const lastSpace = slice.lastIndexOf(' ');
   return (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim();
@@ -313,10 +329,7 @@ export function cleanSpeechText(message, maxLength = MAX_SPEECH_CHARS) {
 }
 
 function splitSentences(text) {
-  return String(text)
-    .split(/(?<=[.!?])\s+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  return extractCompletedSentences(text, { flush: true }).sentences;
 }
 
 function splitLongSentence(sentence, maxChars) {
@@ -372,6 +385,58 @@ export function chunkSpeechText(text, maxChars = SPEECH_CHUNK_MAX) {
   return chunks;
 }
 
+function normalizeSpeechSegment(segment) {
+  return String(segment ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Merge short speech segments up to maxChars so Cloud TTS uses fewer, smoother requests. */
+export function coalesceSpeechSegments(segments, maxChars = SPEECH_CHUNK_MAX) {
+  const limit = Number.isFinite(Number(maxChars)) ? Math.max(1, Number(maxChars)) : SPEECH_CHUNK_MAX;
+  const merged = [];
+  let current = '';
+  for (const segment of Array.isArray(segments) ? segments : []) {
+    const text = normalizeSpeechSegment(segment);
+    if (!text) continue;
+    if (!current) {
+      current = text;
+      continue;
+    }
+    const next = `${current} ${text}`;
+    if (next.length <= limit) current = next;
+    else {
+      merged.push(current);
+      current = text;
+    }
+  }
+  if (current) merged.push(current);
+  return merged;
+}
+
+/**
+ * Keep the first chunk intact for low-latency playback, then coalesce later
+ * short chunks up to maxChars (~220).
+ */
+export function coalesceSpeechAfterFirstChunk(segments, maxChars = SPEECH_CHUNK_MAX) {
+  const parts = (Array.isArray(segments) ? segments : [])
+    .map((segment) => normalizeSpeechSegment(segment))
+    .filter(Boolean);
+  if (parts.length <= 1) return parts;
+  return [parts[0], ...coalesceSpeechSegments(parts.slice(1), maxChars)];
+}
+
+export const SPEECH_RECOGNITION_RETRY_DELAYS_MS = Object.freeze([500, 1_000, 2_000, 4_000, 8_000]);
+
+/**
+ * Capped exponential backoff for repeated speech-recognition errors.
+ * Returns null after the retry budget is exhausted so the session can stop.
+ */
+export function speechRecognitionRetryDelayMs(consecutiveErrors) {
+  const count = Number(consecutiveErrors);
+  if (!Number.isFinite(count) || count < 1) return SPEECH_RECOGNITION_RETRY_DELAYS_MS[0];
+  if (count > SPEECH_RECOGNITION_RETRY_DELAYS_MS.length) return null;
+  return SPEECH_RECOGNITION_RETRY_DELAYS_MS[count - 1];
+}
+
 export function speechChunkWatchdogMs(text, rate = JARVIS_SPEECH_RATE) {
   const length = String(text ?? '').length;
   const safeRate = clampSpeechRate(rate);
@@ -394,11 +459,18 @@ function wordBeforeIndex(text, index) {
   return text.slice(start + 1, index);
 }
 
-function isProtectedSentencePeriod(text, index) {
+function isListNumberPeriod(text, index, sentenceStart = 0) {
+  if (text[index] !== '.') return false;
+  const before = String(text ?? '').slice(Math.max(0, sentenceStart), index).trim();
+  return /^\d+$/.test(before);
+}
+
+function isProtectedSentencePeriod(text, index, sentenceStart = 0) {
   if (text[index] !== '.') return false;
   const previous = text[index - 1] || '';
   const next = text[index + 1] || '';
   if (/\d/.test(previous) && /\d/.test(next)) return true;
+  if (isListNumberPeriod(text, index, sentenceStart)) return true;
   const word = wordBeforeIndex(text, index).toLowerCase();
   if (!word) return false;
   if (SENTENCE_ABBREVIATIONS.has(word)) return true;
@@ -426,7 +498,7 @@ export function extractCompletedSentences(buffer, options = {}) {
       continue;
     }
     if (character !== '.' && character !== '!' && character !== '?') continue;
-    if (character === '.' && isProtectedSentencePeriod(text, index)) continue;
+    if (character === '.' && isProtectedSentencePeriod(text, index, start)) continue;
 
     const next = text[index + 1];
     if (next === undefined) {
