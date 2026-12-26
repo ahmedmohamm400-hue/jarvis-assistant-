@@ -52,10 +52,11 @@ test('generateImprovementProposal falls back to free Gemini after a Groq 429', a
     geminiApiKey: 'gemini-key',
     fetchImpl: async (url, options) => {
       calls.push(String(url));
-      if (String(url).includes('api.groq.com')) {
+      if (new URL(String(url)).hostname === 'api.groq.com') {
         return new Response(JSON.stringify({ error: 'rate limited' }), { status: 429 });
       }
-      assert.match(String(url), new RegExp(`generativelanguage\\.googleapis\\.com/v1beta/models/${GEMINI_MODEL}:generateContent`));
+      assert.equal(new URL(String(url)).hostname, 'generativelanguage.googleapis.com');
+      assert.equal(String(url), `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`);
       assert.equal(options.headers['x-goog-api-key'], 'gemini-key');
       return new Response(JSON.stringify({
         candidates: [{ content: { parts: [{ text: JSON.stringify(proposal) }] } }]
@@ -64,7 +65,7 @@ test('generateImprovementProposal falls back to free Gemini after a Groq 429', a
   });
   assert.deepEqual(parsed, proposal);
   assert.equal(calls[0], 'https://api.groq.com/openai/v1/chat/completions');
-  assert.match(calls[1], /generativelanguage\.googleapis\.com/);
+  assert.equal(new URL(String(calls[1])).hostname, 'generativelanguage.googleapis.com');
 });
 
 test('generateImprovementProposal falls back to Gemini when Groq fails', async () => {
@@ -74,9 +75,10 @@ test('generateImprovementProposal falls back to Gemini when Groq fails', async (
     groqApiKey: 'groq-key',
     geminiApiKey: 'gemini-key',
     fetchImpl: async (url) => {
-      if (String(url).includes('api.groq.com')) {
+      if (new URL(String(url)).hostname === 'api.groq.com') {
         return new Response('unavailable', { status: 503 });
       }
+      assert.equal(new URL(String(url)).hostname, 'generativelanguage.googleapis.com');
       return new Response(JSON.stringify({
         candidates: [{
           content: {
