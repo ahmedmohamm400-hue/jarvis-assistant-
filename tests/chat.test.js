@@ -451,6 +451,10 @@ test("research mode recognises natural wording and only returns HTTPS sources", 
   assert.equal(response.status, 200);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].url, "https://eu.parallel.ai/v1/search");
+  const parallelBody = JSON.parse(calls[0].options.body);
+  assert.equal(parallelBody.max_chars_total, 9_600);
+  assert.equal(parallelBody.advanced_settings.max_results, 6);
+  assert.equal(parallelBody.advanced_settings.excerpt_settings, undefined);
   assert.equal(payload.researched, true);
   assert.deepEqual(payload.sources, [{ title: "Official source", url: "https://example.com/article" }]);
   assert.match(calls[1].options.body, /https:\/\/example\.com\/article/);
@@ -1884,6 +1888,9 @@ test("up-to-the-minute news searches Parallel with recency filters and Tavily ne
       || parallel.body.search_queries[0] === `top world news headlines ${after.monthDayYear}`,
     true
   );
+  assert.equal(parallel.body.max_chars_total, 9_600);
+  assert.equal(parallel.body.advanced_settings.max_results, 6);
+  assert.equal(parallel.body.advanced_settings.excerpt_settings, undefined);
   assert.equal(parallel.body.advanced_settings.source_policy.after_date === before.sevenDaysAgoIso
     || parallel.body.advanced_settings.source_policy.after_date === after.sevenDaysAgoIso, true);
   assert.equal(Object.hasOwn(parallel.body, "source_policy"), false);
@@ -1918,6 +1925,9 @@ test("latest AI news keeps the AI topic in date-anchored Parallel queries", asyn
   const anchors = utcNewsAnchors();
   assert.equal(parallelBody.search_queries.some((query) => /\bai\b/i.test(query)), true);
   assert.equal(parallelBody.search_queries.every((query) => query.includes(String(anchors.monthYear.split(" ")[1]))), true);
+  assert.equal(parallelBody.max_chars_total, 9_600);
+  assert.equal(parallelBody.advanced_settings.max_results, 6);
+  assert.equal(parallelBody.advanced_settings.excerpt_settings, undefined);
   assert.equal(Boolean(parallelBody.advanced_settings.source_policy?.after_date), true);
 });
 
@@ -1944,6 +1954,9 @@ test("non-news research queries do not attach news recency filters", async () =>
   const tavily = calls.find((call) => call.url === "https://api.tavily.com/search");
   assert.equal(response.status, 200);
   assert.equal(payload.researched, true);
+  assert.equal(parallel.body.max_chars_total, 9_600);
+  assert.equal(parallel.body.advanced_settings.max_results, 6);
+  assert.equal(parallel.body.advanced_settings.excerpt_settings, undefined);
   assert.equal(parallel.body.advanced_settings.source_policy, undefined);
   assert.equal(Object.hasOwn(parallel.body, "source_policy"), false);
   assert.equal(tavily.body.topic, undefined);

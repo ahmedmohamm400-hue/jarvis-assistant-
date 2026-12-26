@@ -266,8 +266,7 @@ async function fetchJson(url, options, timeoutMs, timeoutMessage, signal) {
 async function searchParallel(message, env, timeoutMs, signal, searchContext) {
   const context = searchContext || searchRequestContext(message);
   const advancedSettings = {
-    max_results: 6,
-    excerpt_settings: { max_chars_per_result: 1_600 }
+    max_results: 6
   };
   if (context.isNews) {
     advancedSettings.source_policy = { after_date: context.sevenDaysAgoIso };
@@ -282,6 +281,7 @@ async function searchParallel(message, env, timeoutMs, signal, searchContext) {
       objective,
       search_queries: context.queries,
       mode: "fast",
+      max_chars_total: 9_600,
       advanced_settings: advancedSettings
     })
   }, timeoutMs, "Web research timed out. Please try again.", signal);
