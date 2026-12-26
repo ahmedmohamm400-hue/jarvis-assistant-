@@ -6,6 +6,7 @@ import { speechChunkWatchdogMs } from "../voice-utils.js";
 
 const main = readFileSync(new URL("../main.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const orbSource = readFileSync(new URL("../orb.js", import.meta.url), "utf8");
 
 test("browser speech keeps a live utterance reference and resumes a paused engine", async () => {
@@ -544,4 +545,182 @@ test("pageshow restarts reminder checks and the active Focus Studio interval aft
   for (const handler of listeners.pageshow) handler({ persisted: true });
   assert.equal([...intervals.values()].filter((timer) => timer.ms === 15_000).length, 1, "repeat pageshow must not duplicate reminder intervals");
   assert.equal([...intervals.values()].filter((timer) => timer.ms === 250).length, 1, "repeat pageshow must not duplicate Focus Studio intervals");
+});
+
+function clickable(dataset = {}) {
+  const listeners = [];
+  return {
+    dataset,
+    addEventListener(type, handler) {
+      if (type === "click") listeners.push(handler);
+    },
+    click() {
+      for (const handler of listeners) handler();
+    }
+  };
+}
+
+function runMobileShortcutHelpers({ innerWidth = 390, drawerOpen = true } = {}) {
+  const start = main.indexOf("function isCompactPhoneLayout(");
+  const end = main.indexOf("function renderMemories(");
+  assert.ok(start >= 0 && end > start, "mobile shortcut helpers must stay next to the quick-action handlers");
+  const source = `${main.slice(start, end)}
+    this.prefillChatInput = prefillChatInput;
+    this.openCommandLibrary = openCommandLibrary;
+    this.revealChatComposer = revealChatComposer;
+    this.switchMobileView = switchMobileView;`;
+
+  const views = [];
+  const navigation = [];
+  const talks = [];
+  const libraryScrolls = [];
+  const commandCentreScrolls = [];
+  let searchFocused = false;
+  const input = {
+    value: "",
+    focused: false,
+    selection: null,
+    focus() { this.focused = true; },
+    setSelectionRange(start, end) { this.selection = [start, end]; }
+  };
+  const promptButton = clickable({ prompt: "Help me identify my three highest-impact priorities and build a realistic plan for today." });
+  const researchButton = clickable({ prefill: "Research " });
+  const context = {
+    window: { innerWidth },
+    document: {
+      querySelectorAll(selector) {
+        if (selector === "[data-prompt]") return [promptButton];
+        if (selector === "[data-prefill]") return [researchButton];
+        return [];
+      }
+    },
+    sidebar: { classList: { contains: (name) => drawerOpen && name === "is-open" } },
+    setMobileView(targetId) { views.push(targetId); },
+    setMobileNavigation(open) { navigation.push(open); },
+    $(id) {
+      if (id === "message") return input;
+      if (id === "command-library") return { scrollIntoView() { libraryScrolls.push(true); } };
+      if (id === "command-search") return { focus() { searchFocused = true; } };
+      if (id === "command-centre") return { scrollIntoView() { commandCentreScrolls.push(true); } };
+      return null;
+    },
+    unlockSpeechAudio() {},
+    talk(message) { talks.push(message); }
+  };
+  vm.runInNewContext(source, context);
+  return {
+    context,
+    input,
+    views,
+    navigation,
+    talks,
+    promptButton,
+    researchButton,
+    libraryScrolls,
+    commandCentreScrolls,
+    openCommandLibrary: context.openCommandLibrary,
+    get searchFocused() { return searchFocused; }
+  };
+}
+
+test("Research quick action prefills the chat input, places the cursor at the end, and focuses it", () => {
+  assert.match(html, /data-prefill="Research "/);
+  assert.doesNotMatch(html, /data-prompt="Research the latest information on the topic I provide/);
+  assert.match(main, /function prefillChatInput\(value\)/);
+  assert.match(main, /prefillChatInput\(button\.dataset\.prefill \?\? 'Research '\)/);
+  assert.doesNotMatch(main, /talk\(button\.dataset\.prompt \?\? ''\);\s*\}\);[\s\S]{0,80}Research/);
+
+  const mobile = runMobileShortcutHelpers({ innerWidth: 390, drawerOpen: true });
+  mobile.researchButton.click();
+  assert.deepEqual(mobile.views, ["command-centre"]);
+  assert.deepEqual(mobile.navigation, [false], "Research must close the open mobile drawer");
+  assert.equal(mobile.input.value, "Research ");
+  assert.equal(mobile.input.focused, true);
+  assert.deepEqual(mobile.input.selection, [9, 9], "cursor must sit after the trailing space");
+  assert.deepEqual(mobile.talks, [], "Research must not fire a placeholder web search");
+
+  const desktop = runMobileShortcutHelpers({ innerWidth: 1200, drawerOpen: false });
+  desktop.researchButton.click();
+  assert.deepEqual(desktop.views, [], "desktop Research still prefills without switching the stacked mobile view");
+  assert.equal(desktop.input.value, "Research ");
+  assert.equal(desktop.input.focused, true);
+  assert.deepEqual(desktop.talks, []);
+});
+
+test("mobile shortcut taps switch to the visible panel instead of a hidden view", () => {
+  assert.match(main, /function switchMobileView\(targetId\)/);
+  assert.match(main, /setMobileView\(targetId\)/);
+  assert.match(main, /revealChatComposer\(\)/);
+  assert.match(main, /openCommandLibrary\(\)/);
+  assert.match(main, /switchMobileView\('command-library'\)/);
+  assert.match(main, /switchMobileView\('command-centre'\)/);
+
+  const shortcuts = runMobileShortcutHelpers({ innerWidth: 430, drawerOpen: true });
+  shortcuts.promptButton.click();
+  assert.deepEqual(shortcuts.views, ["command-centre"]);
+  assert.deepEqual(shortcuts.navigation, [false]);
+  assert.equal(shortcuts.talks.length, 1);
+
+  shortcuts.openCommandLibrary();
+  assert.deepEqual(shortcuts.views, ["command-centre", "command-library"]);
+  assert.deepEqual(shortcuts.navigation, [false, false]);
+  assert.equal(shortcuts.libraryScrolls.length, 1);
+  assert.equal(shortcuts.searchFocused, true);
+
+  const commandClick = main.slice(
+    main.indexOf("button.append(title, label); button.addEventListener('click', () => {"),
+    main.indexOf("fragment.append(button);")
+  );
+  assert.match(commandClick, /revealChatComposer\(\)/);
+  assert.match(commandClick, /void talk\(item\.prompt\)/);
+
+  const library = {
+    views: [],
+    talks: [],
+    input: { value: "" },
+    click: null
+  };
+  const commandButton = {
+    append() {},
+    addEventListener(type, handler) {
+      if (type === "click") library.click = handler;
+    }
+  };
+  vm.runInNewContext(commandClick, {
+    button: commandButton,
+    title: {},
+    label: {},
+    item: { prompt: "Research this subject" },
+    $: (id) => (id === "message" ? library.input : { scrollIntoView() {} }),
+    revealChatComposer() { library.views.push("command-centre"); },
+    talk(prompt) { library.talks.push(prompt); }
+  });
+  assert.equal(typeof library.click, "function");
+  library.click();
+  assert.equal(library.input.value, "Research this subject");
+  assert.deepEqual(library.views, ["command-centre"]);
+  assert.deepEqual(library.talks, ["Research this subject"]);
+});
+
+test("phone chat form stacks through 760px with side-by-side chat actions and 44px targets", () => {
+  assert.match(css, /@media \(max-width: 760px\) \{\s*\.chat-form \{\s*display: grid;/);
+  assert.match(css, /#new-conversation \{ grid-column: 1; \}/);
+  assert.match(css, /#clear-conversation \{ grid-column: 2; \}/);
+  assert.match(css, /\.chat-form input \{\s*grid-column: 1 \/ -1;\s*min-height: 44px;\s*font-size: 16px;/);
+  assert.match(css, /\.send-button \{\s*grid-column: 1;\s*min-height: 44px;/);
+  assert.match(css, /\.mic-button \{\s*grid-column: 2;\s*grid-row: 2;\s*min-width: 44px;\s*min-height: 44px;/);
+  assert.doesNotMatch(css, /@media\(max-width:420px\)\{[^}]*\.chat-form\{display:grid/);
+  assert.match(
+    css,
+    /@media \(max-width: 760px\) \{\s*\.chat-form input, \.login-form input, \.module input, \.module textarea, \.module select, \.library-search input, \.library-controls select \{ font-size: 16px; \}/
+  );
+});
+
+test("mobile replies, history, and source chips stay readable and tappable", () => {
+  assert.match(css, /#response,\s*\.command-panel \.response,\s*\.conversation-text \{\s*font-size: 16px;\s*line-height: 1\.55;/);
+  assert.match(css, /\.command-panel \.response\{font-size:16px;line-height:1\.55;text-align:left\}/);
+  assert.match(css, /\.response-sources a \{\s*display: inline-flex;[\s\S]*min-height: 44px;[\s\S]*padding: 10px 14px;/);
+  assert.match(main, /block\.className = 'response-sources'/);
+  assert.match(main, /label\.className = 'response-sources-label'/);
+  assert.doesNotMatch(main, /document\.createTextNode\(' · '\)/);
 });

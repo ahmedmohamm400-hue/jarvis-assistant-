@@ -915,11 +915,13 @@ function renderResponse(message, sources = []) {
         .filter((source) => source.url).slice(0, 6)
     : [];
   if (validSources.length) {
-    const block = document.createElement('span');
+    const block = document.createElement('div');
     block.className = 'response-sources';
-    block.append(document.createTextNode('\n\nSources: '));
-    validSources.forEach((source, index) => {
-      if (index) block.append(document.createTextNode(' · '));
+    const label = document.createElement('span');
+    label.className = 'response-sources-label';
+    label.textContent = 'Sources';
+    block.append(label);
+    validSources.forEach((source) => {
       const link = document.createElement('a');
       link.href = source.url;
       link.target = '_blank';
@@ -2120,8 +2122,55 @@ bind('chat-interrupt', 'click', () => {
   returnToIdle(1_000);
 });
 
+function isCompactPhoneLayout() {
+  return window.innerWidth <= 760;
+}
+
+function closeMobileDrawerIfOpen() {
+  if (sidebar?.classList.contains('is-open')) setMobileNavigation(false, false);
+}
+
+function switchMobileView(targetId) {
+  if (!isCompactPhoneLayout()) return;
+  setMobileView(targetId);
+  closeMobileDrawerIfOpen();
+}
+
+function revealChatComposer() {
+  switchMobileView('command-centre');
+}
+
+function prefillChatInput(value) {
+  revealChatComposer();
+  const input = $('message');
+  if (!input) return;
+  input.value = String(value ?? '');
+  const cursor = input.value.length;
+  input.focus();
+  if (typeof input.setSelectionRange === 'function') {
+    try { input.setSelectionRange(cursor, cursor); } catch { /* Some mobile browsers reject selection on type=search-like fields. */ }
+  }
+}
+
+function openCommandLibrary() {
+  switchMobileView('command-library');
+  $('command-library')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('command-search')?.focus({ preventScroll: true });
+}
+
 document.querySelectorAll('[data-prompt]').forEach((button) => {
-  button.addEventListener('click', () => { void unlockSpeechAudio(); void talk(button.dataset.prompt ?? ''); });
+  button.addEventListener('click', () => {
+    void unlockSpeechAudio();
+    revealChatComposer();
+    void talk(button.dataset.prompt ?? '');
+  });
+});
+
+document.querySelectorAll('[data-prefill]').forEach((button) => {
+  button.addEventListener('click', () => {
+    void unlockSpeechAudio();
+    prefillChatInput(button.dataset.prefill ?? 'Research ');
+  });
 });
 
 function renderMemories() {
@@ -3086,6 +3135,7 @@ function renderCommandLibrary() {
     const label = document.createElement('small'); label.textContent = item.category.toUpperCase();
     button.append(title, label); button.addEventListener('click', () => {
       const input = $('message'); if (input) input.value = item.prompt;
+      revealChatComposer();
       $('command-centre')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       void talk(item.prompt);
     });
@@ -3113,14 +3163,13 @@ applyTheme(storage.get('theme', 'dark'));
 bind('theme-toggle', 'click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
 const shortcutButton = $('command-shortcut');
 if (shortcutButton) shortcutButton.addEventListener('click', () => {
-  $('command-library')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  $('command-search')?.focus({ preventScroll: true });
+  openCommandLibrary();
 });
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   const typing = target instanceof HTMLElement && (target.isContentEditable || ['INPUT','TEXTAREA','SELECT'].includes(target.tagName));
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault(); $('command-library')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); $('command-search')?.focus({ preventScroll: true });
+    event.preventDefault(); openCommandLibrary();
   } else if (event.key === '/' && !typing) {
     event.preventDefault(); $('message')?.focus();
   } else if (event.key === 'Escape' && target?.id === 'command-search') {
