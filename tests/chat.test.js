@@ -1047,6 +1047,106 @@ test("research detection ignores bare search/today wording and still catches liv
   assert.equal(isExplicitResearchRequest("weather in Oldenburg"), false);
 });
 
+test("research detection catches natural news, headlines, and current-events phrasing", () => {
+  const liveNewsRequests = [
+    "Give me up-to-the-minute news",
+    "What is the latest world news today?",
+    "What's the news today?",
+    "Today's news",
+    "Top headlines",
+    "Headlines today",
+    "Latest AI news",
+    "Tech news",
+    "World news",
+    "News briefing",
+    "Recent news",
+    "What's in the news?",
+    "Any news today?",
+    "What happened in the world today?",
+    "What's happening in Europe right now?",
+    "Latest updates on the election",
+    "What's happening in the world today?",
+    "Give me a news briefing",
+    "up to the minute news",
+    "latest world news",
+    "top news",
+    "breaking news",
+    "global news",
+    "sports news",
+    "business news",
+    "finance news",
+    "local news",
+    "daily news",
+    "current news",
+    "live news",
+    "news tonight",
+    "news now",
+    "news updates",
+    "news summary",
+    "news roundup",
+    "news headlines",
+    "news about markets",
+    "news for Germany",
+    "news from Europe",
+    "news in London",
+    "what is the news",
+    "tell me the latest news",
+    "show me the headlines",
+    "get me world news",
+    "fetch me today's headlines",
+    "check the news",
+    "any headlines",
+    "latest headlines",
+    "today's headlines",
+    "current headlines",
+    "breaking headlines",
+    "world headlines",
+    "daily headlines",
+    "recent headlines",
+    "headlines tonight",
+    "headlines now",
+    "headlines on climate",
+    "current events",
+    "current affairs",
+    "latest developments in Berlin",
+    "latest stories",
+    "weather today",
+    "weather forecast",
+    "stock price of Apple",
+    "live score"
+  ];
+  for (const message of liveNewsRequests) {
+    assert.equal(isResearchRequest(message), true, message);
+    assert.equal(clientIsResearchRequest(message), true, message);
+    assert.equal(isExplicitResearchRequest(message), false, message);
+  }
+});
+
+test("research detection keeps personal and conversational prompts off live search", () => {
+  const personalPrompts = [
+    "What are my tasks today?",
+    "Help me plan today",
+    "Good morning, Jarvis",
+    "Good news, I finished my workout",
+    "Bad news, I missed the bus",
+    "Search my memories",
+    "Check my reminders",
+    "Give me my daily briefing",
+    "What's happening with my tasks today?",
+    "I have news for you"
+  ];
+  for (const message of personalPrompts) {
+    assert.equal(isResearchRequest(message), false, message);
+    assert.equal(clientIsResearchRequest(message), false, message);
+    assert.equal(isExplicitResearchRequest(message), false, message);
+  }
+  assert.equal(isExplicitResearchRequest("search the web for the latest iPhone"), true);
+  assert.equal(isExplicitResearchRequest("Please look up current German tax rules."), true);
+  assert.equal(isExplicitResearchRequest("Research this subject"), true);
+  assert.equal(isExplicitResearchRequest("Give me up-to-the-minute news"), false);
+  assert.equal(isExplicitResearchRequest("What's the news today?"), false);
+});
+
 test("bare search and today wording does not trigger a web search", async () => {
   const calls = [];
   globalThis.fetch = async (url) => {
@@ -1085,6 +1185,47 @@ test("live-info wording still triggers web research", async () => {
   assert.equal(response.status, 200);
   assert.equal(payload.researched, true);
   assert.equal(calls[0], "https://eu.parallel.ai/v1/search");
+});
+
+test("natural live-news wording triggers web research", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({
+        results: [{ title: "World news", url: "https://example.com/news", excerpts: ["Top stories today"] }]
+      }), { status: 200 });
+    }
+    return groqSuccess("Here are today's headlines, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Give me up-to-the-minute news" }),
+    env
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, true);
+  assert.equal(calls[0], "https://eu.parallel.ai/v1/search");
+});
+
+test("personal daily briefing wording does not trigger a web search", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (url === "https://eu.parallel.ai/v1/search" || url === "https://api.tavily.com/search") {
+      assert.fail(`unexpected search fetch: ${url}`);
+    }
+    return groqSuccess("Here is your local briefing, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Give me my daily briefing" }),
+    env
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, false);
+  assert.deepEqual(payload.sources, []);
+  assert.equal(calls.every((url) => url === "https://api.groq.com/openai/v1/chat/completions"), true);
 });
 
 test("implicit research degrades to an LLM answer when web search fails", async () => {
