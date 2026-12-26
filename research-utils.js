@@ -1,6 +1,13 @@
-/** Explicit live-web lookup: the user asked Jarvis to search or research. */
-const EXPLICIT_RESEARCH_RE =
-  /\b(?:search(?:ing)?\s+(?:the\s+)?(?:web|internet|online)|web\s+search|look(?:ing)?\s*up|research(?:ing)?|google)\b/i;
+/**
+ * Explicit live-web lookup: the user asked Jarvis to search or research.
+ * Bare "google" / "research" nouns are excluded so questions such as
+ * "What is Google?" or "Tell me about cancer research" stay conversational.
+ * Patterns stay linear-time and CodeQL ReDoS-safe.
+ */
+const EXPLICIT_RESEARCH_RE = new RegExp(
+  String.raw`(?:\b(?:search(?:ing)?\s+(?:the\s+)?(?:web|internet|online)|web\s+search|look(?:ing)?\s+up)\b|\b(?:please\s+)?google\s+\S|\b(?:search|look)\s+(?:it\s+up\s+)?on\s+google\b|\bplease\s+google\b|(?:^|[.!?]\s+)google\s+\S|\b(?:do\s+)?research(?:ing)?\s+(?:on\s+)?\S|\bresearching\s+\S)`,
+  'i'
+);
 
 /**
  * Bounded token used as an optional news/headline modifier.
@@ -55,13 +62,20 @@ const PERSONAL_GUARD_RE =
 const LIVE_MARKET_WEATHER_RE =
   /\b(?:current\s+(?:price|news|weather|events|score)|what(?:'s|\s+is)\s+the\s+current\s+price|weather\s+(?:in|today|tonight|forecast)|today'?s\s+weather|live\s+(?:news|updates?|score)|stock\s+price\s+of)\b/i;
 
+/** Natural weather and forecast questions that need a live lookup. */
+const WEATHER_REQUEST_RE = new RegExp(
+  String.raw`\b(?:what(?:'s|\s+is)\s+the\s+weather|how(?:'s|\s+is)\s+the\s+weather|is\s+it\s+going\s+to\s+rain|will\s+it\s+rain|temperature\s+in\s+\S{1,40}|forecast\s+for\s+\S{1,48}|weather\s+(?:this\s+weekend|tomorrow|like)|today'?s\s+forecast)\b`,
+  'i'
+);
+
 const LIVE_INFO_PATTERNS = [
   QUALIFIED_NEWS_RE,
   NEWS_REQUEST_RE,
   HEADLINES_EVENTS_RE,
   HAPPENING_RE,
   WORLD_HAPPENING_RE,
-  LIVE_MARKET_WEATHER_RE
+  LIVE_MARKET_WEATHER_RE,
+  WEATHER_REQUEST_RE
 ];
 
 /** News, headlines, current events, and world-happening queries that need recency filters. */
@@ -78,7 +92,7 @@ function isGuardedPersonalPrompt(text, allowedLiveTerms) {
 }
 
 function isLiveInfoRequest(text) {
-  if (isGuardedPersonalPrompt(text, /\b(?:news|headlines|weather|forecast|price|score)\b/i)) {
+  if (isGuardedPersonalPrompt(text, /\b(?:news|headlines|weather|forecast|temperature|rain|price|score)\b/i)) {
     return false;
   }
   return LIVE_INFO_PATTERNS.some((pattern) => pattern.test(text));
