@@ -5,12 +5,16 @@ import {
   buildSearchQueries,
   cleanWorkspaceContext,
   isExplicitResearchRequest,
+  isNewsSearchRequest,
   isResearchRequest,
   MAX_WORKSPACE_CONTEXT_CHARS,
   onRequest,
   onRequestPost
 } from "../functions/api/chat.js";
-import { isResearchRequest as clientIsResearchRequest } from "../research-utils.js";
+import {
+  isNewsSearchRequest as clientIsNewsSearchRequest,
+  isResearchRequest as clientIsResearchRequest
+} from "../research-utils.js";
 import { createD1Mock } from "./d1-mock.js";
 
 const originalFetch = globalThis.fetch;
@@ -381,6 +385,51 @@ test("search queries still drop two-character English stop words", () => {
   }
   assert.equal(tokens.includes("uk"), true);
   assert.equal(tokens.includes("weather"), true);
+});
+
+const NEWS_NOW = new Date("2026-12-26T15:04:05.000Z");
+
+test("generic news queries drop filler words and anchor to the UTC date", () => {
+  const queries = buildSearchQueries("Give me up-to-the-minute news", { now: NEWS_NOW, isNews: true });
+  const joined = queries.join(" ").toLowerCase();
+  assert.deepEqual(queries, [
+    "top world news headlines December 26 2026",
+    "breaking news today December 2026"
+  ]);
+  assert.equal(joined.includes("give"), false);
+  assert.equal(joined.includes("up-to-the-minute"), false);
+  assert.equal(joined.includes("minute"), false);
+});
+
+test("topic news queries keep the subject and add a date anchor", () => {
+  const queries = buildSearchQueries("Latest AI news", { now: NEWS_NOW, isNews: true });
+  assert.equal(queries.some((query) => /\bai\b/i.test(query)), true);
+  assert.equal(queries.every((query) => /2026/.test(query)), true);
+  assert.match(queries[0], /December 26 2026/);
+  assert.doesNotMatch(queries.join(" "), /official sources/);
+});
+
+test("news search detection ignores weather, prices, and ordinary research lookups", () => {
+  for (const message of [
+    "Give me up-to-the-minute news",
+    "What is the latest world news today?",
+    "Latest AI news",
+    "current events",
+    "What's happening in the world today?"
+  ]) {
+    assert.equal(isNewsSearchRequest(message), true, message);
+    assert.equal(clientIsNewsSearchRequest(message), true, message);
+  }
+  for (const message of [
+    "search the web for Cloudflare D1 docs",
+    "weather in Oldenburg",
+    "what is the current price of gold",
+    "Give me my daily briefing",
+    "Please look up current German tax rules."
+  ]) {
+    assert.equal(isNewsSearchRequest(message), false, message);
+    assert.equal(clientIsNewsSearchRequest(message), false, message);
+  }
 });
 
 test("research mode recognises natural wording and only returns HTTPS sources", async () => {
@@ -1779,4 +1828,180 @@ test("dashboard chat requests send a bounded local workspace summary", () => {
   assert.match(main, /Upcoming reminders:/);
   assert.match(main, /Active goals:/);
   assert.match(main, /Finance balance:/);
+});
+
+function utcNewsAnchors(now = new Date()) {
+  const months = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  const month = months[now.getUTCMonth()];
+  return {
+    monthDayYear: `${month} ${now.getUTCDate()} ${now.getUTCFullYear()}`,
+    monthYear: `${month} ${now.getUTCFullYear()}`,
+    isoDate: now.toISOString().slice(0, 10),
+    sevenDaysAgoIso: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  };
+}
+
+test("up-to-the-minute news searches Parallel with recency filters and Tavily news fallback", async () => {
+  const calls = [];
+  const before = utcNewsAnchors();
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url: String(url), body: options?.body ? JSON.parse(options.body) : null });
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      return new Response(JSON.stringify({
+        results: [{
+          title: "World headlines",
+          url: "https://example.com/world-news",
+          content: "Leaders met today.",
+          published_date: "2026-12-26"
+        }]
+      }), { status: 200 });
+    }
+    return groqSuccess("Here are today's headlines, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Give me up-to-the-minute news" }),
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  const after = utcNewsAnchors();
+  const payload = await response.json();
+  const parallel = calls.find((call) => call.url === "https://eu.parallel.ai/v1/search");
+  const tavily = calls.find((call) => call.url === "https://api.tavily.com/search");
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, true);
+  assert.ok(parallel);
+  assert.ok(tavily);
+  const joinedQueries = parallel.body.search_queries.join(" ").toLowerCase();
+  assert.equal(joinedQueries.includes("give"), false);
+  assert.equal(joinedQueries.includes("up-to-the-minute"), false);
+  assert.equal(
+    parallel.body.search_queries[0] === `top world news headlines ${before.monthDayYear}`
+      || parallel.body.search_queries[0] === `top world news headlines ${after.monthDayYear}`,
+    true
+  );
+  assert.equal(parallel.body.advanced_settings.source_policy.after_date === before.sevenDaysAgoIso
+    || parallel.body.advanced_settings.source_policy.after_date === after.sevenDaysAgoIso, true);
+  assert.equal(Object.hasOwn(parallel.body, "source_policy"), false);
+  assert.match(parallel.body.objective, /as of \d{4}-\d{2}-\d{2}/);
+  assert.equal(tavily.body.topic, "news");
+  assert.equal(tavily.body.time_range, "week");
+  assert.equal(tavily.body.search_depth, "basic");
+  assert.equal(tavily.body.max_results, 6);
+  assert.equal(tavily.body.include_answer, false);
+  assert.equal(tavily.body.query, parallel.body.search_queries[0]);
+  assert.deepEqual(payload.sources, [{ title: "World headlines", url: "https://example.com/world-news" }]);
+});
+
+test("latest AI news keeps the AI topic in date-anchored Parallel queries", async () => {
+  let parallelBody;
+  globalThis.fetch = async (url, options) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      parallelBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({
+        results: [{ title: "AI news", url: "https://example.com/ai-news", excerpts: ["A new model shipped."] }]
+      }), { status: 200 });
+    }
+    return groqSuccess("Here is the latest AI news, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Latest AI news" }),
+    env
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, true);
+  const anchors = utcNewsAnchors();
+  assert.equal(parallelBody.search_queries.some((query) => /\bai\b/i.test(query)), true);
+  assert.equal(parallelBody.search_queries.every((query) => query.includes(String(anchors.monthYear.split(" ")[1]))), true);
+  assert.equal(Boolean(parallelBody.advanced_settings.source_policy?.after_date), true);
+});
+
+test("non-news research queries do not attach news recency filters", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url: String(url), body: options?.body ? JSON.parse(options.body) : null });
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      return new Response(JSON.stringify({
+        results: [{ title: "D1 docs", url: "https://example.com/d1", content: "Cloudflare D1 docs" }]
+      }), { status: 200 });
+    }
+    return groqSuccess("Here are the D1 docs, Sir.");
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "search the web for Cloudflare D1 docs" }),
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  const payload = await response.json();
+  const parallel = calls.find((call) => call.url === "https://eu.parallel.ai/v1/search");
+  const tavily = calls.find((call) => call.url === "https://api.tavily.com/search");
+  assert.equal(response.status, 200);
+  assert.equal(payload.researched, true);
+  assert.equal(parallel.body.advanced_settings.source_policy, undefined);
+  assert.equal(Object.hasOwn(parallel.body, "source_policy"), false);
+  assert.equal(tavily.body.topic, undefined);
+  assert.equal(tavily.body.time_range, undefined);
+  assert.equal(tavily.body.query, "search the web for Cloudflare D1 docs");
+});
+
+test("publish dates from search providers are included in the LLM research context", async () => {
+  let groqBody;
+  globalThis.fetch = async (url, options) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({
+        results: [{
+          title: "Dated Parallel source",
+          url: "https://example.com/parallel-dated",
+          excerpts: ["Parallel excerpt"],
+          publish_date: "2026-12-25"
+        }]
+      }), { status: 200 });
+    }
+    groqBody = JSON.parse(options.body);
+    return groqSuccess("The dated source confirms the update, Sir.");
+  };
+  const parallelResponse = await onRequestPost({
+    request: makeRequest({ message: "Give me up-to-the-minute news" }),
+    env
+  });
+  const parallelPayload = await parallelResponse.json();
+  assert.equal(parallelResponse.status, 200);
+  assert.match(groqBody.messages[0].content, /live web results retrieved right now/i);
+  assert.match(groqBody.messages[0].content, /Never claim that you lack live access/i);
+  assert.match(groqBody.messages.at(-1).content, /Published: 2026-12-25/);
+  assert.deepEqual(parallelPayload.sources, [{
+    title: "Dated Parallel source",
+    url: "https://example.com/parallel-dated"
+  }]);
+
+  globalThis.fetch = async (url, options) => {
+    if (url === "https://eu.parallel.ai/v1/search") {
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    }
+    if (url === "https://api.tavily.com/search") {
+      return new Response(JSON.stringify({
+        results: [{
+          title: "Dated Tavily source",
+          url: "https://example.com/tavily-dated",
+          content: "Tavily excerpt",
+          published_date: "2026-12-24"
+        }]
+      }), { status: 200 });
+    }
+    groqBody = JSON.parse(options.body);
+    return groqSuccess("The Tavily source confirms the update, Sir.");
+  };
+  const tavilyResponse = await onRequestPost({
+    request: makeRequest({ message: "Give me up-to-the-minute news" }),
+    env: { ...env, TAVILY_API_KEY: "test-tavily-key" }
+  });
+  assert.equal(tavilyResponse.status, 200);
+  assert.match(groqBody.messages.at(-1).content, /Published: 2026-12-24/);
 });
