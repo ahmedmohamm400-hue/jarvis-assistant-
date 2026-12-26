@@ -64,11 +64,21 @@ const LIVE_INFO_PATTERNS = [
   LIVE_MARKET_WEATHER_RE
 ];
 
+/** News, headlines, current events, and world-happening queries that need recency filters. */
+const NEWS_SEARCH_PATTERNS = [
+  QUALIFIED_NEWS_RE,
+  NEWS_REQUEST_RE,
+  HEADLINES_EVENTS_RE,
+  HAPPENING_RE,
+  WORLD_HAPPENING_RE
+];
+
+function isGuardedPersonalPrompt(text, allowedLiveTerms) {
+  return PERSONAL_GUARD_RE.test(text) && !allowedLiveTerms.test(text);
+}
+
 function isLiveInfoRequest(text) {
-  if (
-    PERSONAL_GUARD_RE.test(text)
-    && !/\b(?:news|headlines|weather|forecast|price|score)\b/i.test(text)
-  ) {
+  if (isGuardedPersonalPrompt(text, /\b(?:news|headlines|weather|forecast|price|score)\b/i)) {
     return false;
   }
   return LIVE_INFO_PATTERNS.some((pattern) => pattern.test(text));
@@ -81,4 +91,18 @@ export function isExplicitResearchRequest(message) {
 export function isResearchRequest(message) {
   const text = String(message ?? '');
   return isExplicitResearchRequest(text) || isLiveInfoRequest(text);
+}
+
+/**
+ * True when the user is asking for news, headlines, current events, or what is
+ * happening today / in the world. Weather, prices, and scores stay live-info
+ * lookups without the news recency path. Patterns are the same bounded,
+ * linear-time scans used by isResearchRequest.
+ */
+export function isNewsSearchRequest(message) {
+  const text = String(message ?? '');
+  if (isGuardedPersonalPrompt(text, /\b(?:news|headlines)\b/i)) {
+    return false;
+  }
+  return NEWS_SEARCH_PATTERNS.some((pattern) => pattern.test(text));
 }
