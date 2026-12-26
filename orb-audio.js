@@ -178,6 +178,27 @@ const IDLE_MIC_MONITOR = Object.freeze({
   async stop() {}
 });
 
+export const MIC_AUDIO_RESUME_TIMEOUT_MS = 700;
+
+function resumeMicAudioContext(context, timeoutMs, setTimeoutFn, clearTimeoutFn) {
+  if (!context) return Promise.resolve(false);
+  if (context.state === 'running') return Promise.resolve(true);
+  if (typeof context.resume !== 'function') {
+    return Promise.resolve(context.state === 'running');
+  }
+  let resumeTimer = null;
+  return Promise.race([
+    Promise.resolve(context.resume()).then(() => context.state === 'running', () => false),
+    new Promise((resolve) => {
+      resumeTimer = setTimeoutFn(() => resolve(false), timeoutMs);
+    })
+  ]).finally(() => {
+    if (resumeTimer !== null) {
+      try { clearTimeoutFn(resumeTimer); } catch { /* ignore */ }
+    }
+  });
+}
+
 /**
  * Optional microphone analyser for the HUD orb.
  * Always resolves. Missing APIs, denied permission, or reduced motion
@@ -206,6 +227,16 @@ export async function createMicAudioMonitor(options = {}) {
   const now = typeof options.now === 'function'
     ? options.now
     : () => (typeof globalObject?.performance?.now === 'function' ? globalObject.performance.now() : Date.now());
+  const setTimeoutFn = typeof options.setTimeout === 'function'
+    ? options.setTimeout
+    : (typeof globalObject?.setTimeout === 'function' ? globalObject.setTimeout.bind(globalObject) : setTimeout);
+  const clearTimeoutFn = typeof options.clearTimeout === 'function'
+    ? options.clearTimeout
+    : (typeof globalObject?.clearTimeout === 'function' ? globalObject.clearTimeout.bind(globalObject) : clearTimeout);
+  const resumeTimeoutMs = Number.isFinite(Number(options.resumeTimeoutMs))
+    ? Math.max(1, Number(options.resumeTimeoutMs))
+    : MIC_AUDIO_RESUME_TIMEOUT_MS;
+  const onSession = typeof options.onSession === 'function' ? options.onSession : null;
 
   if (
     reducedMotion
@@ -252,11 +283,20 @@ export async function createMicAudioMonitor(options = {}) {
       return IDLE_MIC_MONITOR;
     }
 
-    context = new AudioContextCtor();
-    if (context && context.state === 'suspended' && typeof context.resume === 'function') {
-      await context.resume();
+    // Publish the live session before AudioContext.resume() so a cancelled or
+    // overlapping start can still stop tracks if iOS leaves resume hanging.
+    const session = { active: true, stop };
+    if (onSession) {
+      try { onSession(session); } catch { /* HUD registration must not keep the mic open */ }
     }
     if (stopped) {
+      await stop();
+      return IDLE_MIC_MONITOR;
+    }
+
+    context = new AudioContextCtor();
+    const resumed = await resumeMicAudioContext(context, resumeTimeoutMs, setTimeoutFn, clearTimeoutFn);
+    if (!resumed || stopped) {
       await stop();
       return IDLE_MIC_MONITOR;
     }
@@ -295,7 +335,7 @@ export async function createMicAudioMonitor(options = {}) {
     };
 
     frame = requestFrame(tick);
-    return { active: true, stop };
+    return session;
   } catch {
     await stop();
     return IDLE_MIC_MONITOR;

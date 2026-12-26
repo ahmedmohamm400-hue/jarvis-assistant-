@@ -4,6 +4,7 @@ import {
   clampSpeechPitch,
   clampSpeechRate,
   cleanSpeechText,
+  coalesceSpeechSegments,
   createSpeechSentenceQueue,
   createStreamingSentenceExtractor,
   getSpeechTranscript,
@@ -14,8 +15,10 @@ import {
   pickPreferredVoice,
   rankSpeechVoices,
   shouldAcceptInterimBargeIn,
+  SPEECH_CHUNK_MAX,
   SPEECH_CHUNK_PAUSE_MS,
   speechChunkWatchdogMs,
+  speechRecognitionRetryDelayMs,
   speechResultsAreFinal,
   VOICE_PREVIEW_LINE,
   voiceMatchesLanguage
@@ -193,6 +196,12 @@ let interruptionStartTimer = null;
 let voiceInputPending = false;
 let voiceSessionActive = false;
 let voiceRestartTimer = null;
+let liveVoiceTranscript = '';
+let voiceUserTyping = false;
+let voiceTypingTimer = null;
+let voiceRecognitionFailures = 0;
+let voiceRecognitionLastError = '';
+const VOICE_TYPING_IDLE_MS = 1_200;
 let chatAbortController = null;
 let chatAbortReason = '';
 let chatTurnGeneration = 0;
@@ -279,6 +288,13 @@ async function startListeningAudioMonitor() {
       onLevel: (level) => {
         if (generation !== micAudioMonitorGeneration) return;
         setAudioLevel(level);
+      },
+      onSession: (liveSession) => {
+        if (generation !== micAudioMonitorGeneration || !voiceSessionActive || !audioReactiveMotionAllowed()) {
+          if (liveSession && typeof liveSession.stop === 'function') void liveSession.stop();
+          return;
+        }
+        micAudioMonitor = liveSession;
       }
     });
     if (generation !== micAudioMonitorGeneration || !voiceSessionActive || !audioReactiveMotionAllowed()) {
@@ -1025,14 +1041,22 @@ async function resumeCloudAudioContext() {
   return context.state === 'running';
 }
 
-function abortCloudPrefetch() {
+function abortCloudPrefetch(generation) {
   if (!cloudPrefetch) return;
+  if (generation !== undefined && cloudPrefetch.generation !== generation) return;
   try {
     cloudPrefetch.controller.abort();
   } catch {
     // Aborting an already-settled prefetch must never throw into barge-in.
   }
   cloudPrefetch = null;
+}
+
+function linkCloudPrefetchAbort(controller, generation) {
+  if (!controller || typeof controller.signal?.addEventListener !== 'function') return;
+  controller.signal.addEventListener('abort', () => {
+    abortCloudPrefetch(generation);
+  }, { once: true });
 }
 
 function cloudVoiceCooldownActive() {
@@ -1132,8 +1156,12 @@ function prefetchCloudChunk(chunk, generation) {
 
 async function takePrefetchedCloudAudio(chunk, generation) {
   if (!cloudPrefetch) return undefined;
-  if (cloudPrefetch.chunk !== chunk || cloudPrefetch.generation !== generation) {
-    abortCloudPrefetch();
+  if (cloudPrefetch.generation !== generation) {
+    // A stale playback turn must not abort the next reply's prefetch.
+    return undefined;
+  }
+  if (cloudPrefetch.chunk !== chunk) {
+    abortCloudPrefetch(generation);
     return undefined;
   }
   const pending = cloudPrefetch;
@@ -1150,29 +1178,48 @@ async function takePrefetchedCloudAudio(chunk, generation) {
 async function playCloudChunk(chunk, generation, nextChunk = '') {
   if (cloudVoiceOff || cloudVoiceCooldownActive() || cloudVoiceUsesBrowserSelection() || !String(voiceLanguage || 'en').startsWith('en')) return null;
   if (!(await resumeCloudAudioContext())) return null;
+  if (generation !== speechGeneration) return { played: false, error: 'canceled' };
   const controller = new AbortController();
   cloudTtsAbort = controller;
+  linkCloudPrefetchAbort(controller, generation);
   try {
     let encoded = await takePrefetchedCloudAudio(chunk, generation);
     if (encoded === undefined) encoded = await fetchCloudTtsAudio(chunk, controller);
     if (!encoded) return null;
     const buffer = await cloudAudioContext.decodeAudioData(encoded);
     if (generation !== speechGeneration) return { played: false, error: 'canceled' };
-    if (cloudAudioContext.state !== 'running') return null;
+    if (cloudAudioContext.state !== 'running') {
+      if (!(await resumeCloudAudioContext()) || generation !== speechGeneration) {
+        return generation === speechGeneration ? null : { played: false, error: 'canceled' };
+      }
+    }
     return await new Promise((resolve) => {
       const source = cloudAudioContext.createBufferSource();
       source.buffer = buffer;
       let analyser = null;
+      let settled = false;
+      let watchdog = null;
+      const context = cloudAudioContext;
       try {
-        analyser = cloudAudioContext.createAnalyser();
+        analyser = context.createAnalyser();
         analyser.fftSize = 256;
         source.connect(analyser);
-        analyser.connect(cloudAudioContext.destination);
+        analyser.connect(context.destination);
       } catch {
         analyser = null;
-        source.connect(cloudAudioContext.destination);
+        source.connect(context.destination);
       }
+      const unbindContextWatch = () => {
+        if (context && typeof context.removeEventListener === 'function') {
+          try { context.removeEventListener('statechange', onCloudAudioStateChange); } catch { /* ignore */ }
+        }
+      };
       const finish = (played, error = '') => {
+        if (settled) return;
+        settled = true;
+        if (watchdog !== null) window.clearTimeout(watchdog);
+        watchdog = null;
+        unbindContextWatch();
         stopCloudAudioAnalyser();
         try {
           source.disconnect();
@@ -1188,6 +1235,42 @@ async function playCloudChunk(chunk, generation, nextChunk = '') {
         if (cloudAudioSource === source) cloudAudioSource = null;
         resolve({ played, error });
       };
+      const stopCloudSource = () => {
+        try {
+          source.stop();
+        } catch {
+          // Stopping an already-ended AudioBufferSourceNode can throw.
+        }
+      };
+      const onCloudAudioStateChange = () => {
+        if (settled) return;
+        if (generation !== speechGeneration) {
+          stopCloudSource();
+          finish(false, 'canceled');
+          return;
+        }
+        const state = context?.state;
+        if (state === 'running') return;
+        if (state === 'closed') {
+          stopCloudSource();
+          finish(true);
+          return;
+        }
+        if (state === 'interrupted' || state === 'suspended') {
+          void resumeCloudAudioContext().then((ok) => {
+            if (settled) return;
+            if (generation !== speechGeneration) {
+              stopCloudSource();
+              finish(false, 'canceled');
+              return;
+            }
+            if (!ok || context.state !== 'running') {
+              stopCloudSource();
+              finish(true);
+            }
+          });
+        }
+      };
       source.onended = () => finish(generation === speechGeneration, generation === speechGeneration ? '' : 'canceled');
       cloudAudioSource = source;
       cloudVoiceHudActive = true;
@@ -1195,11 +1278,20 @@ async function playCloudChunk(chunk, generation, nextChunk = '') {
       setAssistantMode('speaking');
       scheduleSpeechInterruptionListener();
       startCloudAudioAnalyser(analyser, generation);
+      if (context && typeof context.addEventListener === 'function') {
+        context.addEventListener('statechange', onCloudAudioStateChange);
+      }
       source.start();
       prefetchCloudChunk(nextChunk, generation);
+      watchdog = window.setTimeout(() => {
+        if (settled) return;
+        stopCloudSource();
+        finish(generation === speechGeneration, generation === speechGeneration ? '' : 'canceled');
+      }, speechChunkWatchdogMs(chunk, speechRate));
     });
   } catch (error) {
     if (error?.name === 'AbortError' || generation !== speechGeneration) {
+      abortCloudPrefetch(generation);
       return { played: false, error: 'canceled' };
     }
     console.warn('Cloud voice unavailable.', error);
@@ -1600,9 +1692,25 @@ async function speak(message, options = {}) {
   }
 }
 
+function coalesceQueuedSpeechUnit(first) {
+  let combined = String(first ?? '').replace(/\s+/g, ' ').trim();
+  while (speechSentenceQueue.size) {
+    const next = speechSentenceQueue.snapshot()[0];
+    const candidate = `${combined} ${next}`.replace(/\s+/g, ' ').trim();
+    if (candidate.length > SPEECH_CHUNK_MAX) break;
+    speechSentenceQueue.dequeue();
+    combined = candidate;
+  }
+  return combined;
+}
+
+function peekCoalescedQueuedSpeech() {
+  return coalesceSpeechSegments(speechSentenceQueue.snapshot())[0] || '';
+}
+
 function nextQueuedCloudChunk(chunks, index) {
   if (index < chunks.length - 1) return chunks[index + 1];
-  const queued = speechSentenceQueue.snapshot()[0];
+  const queued = peekCoalescedQueuedSpeech();
   if (!queued) return '';
   return chunkSpeechText(queued)[0] || '';
 }
@@ -1735,35 +1843,33 @@ async function pumpStreamingSpeech() {
   streamingSpeechPump = true;
   const generation = speechGeneration;
   let completed = false;
+  let playedChunks = 0;
   try {
     if (!speechPlaybackAvailable()) {
-      speechSentenceQueue.cancel();
+      if (generation === speechGeneration) speechSentenceQueue.cancel();
       return;
     }
     ensureCloudAudioContext();
     updateVoiceReadout();
 
     while (speechSentenceQueue.size) {
-      if (generation !== speechGeneration) {
-        speechSentenceQueue.cancel();
-        return;
-      }
-      const sentence = speechSentenceQueue.dequeue();
+      if (generation !== speechGeneration) return;
+      let sentence = speechSentenceQueue.dequeue();
+      if (playedChunks > 0) sentence = coalesceQueuedSpeechUnit(sentence);
       const chunks = chunkSpeechText(sentence);
       for (let index = 0; index < chunks.length; index += 1) {
-        if (generation !== speechGeneration) {
-          speechSentenceQueue.cancel();
-          return;
-        }
+        if (generation !== speechGeneration) return;
         const outcome = await playSpeechChunk(chunks[index], generation, null, nextQueuedCloudChunk(chunks, index));
+        if (generation !== speechGeneration) return;
         if (!outcome?.played) {
           speechSentenceQueue.cancel();
           return;
         }
+        playedChunks += 1;
         if (index < chunks.length - 1) {
           const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
           if (!continued) {
-            speechSentenceQueue.cancel();
+            if (generation === speechGeneration) speechSentenceQueue.cancel();
             return;
           }
         }
@@ -1771,16 +1877,19 @@ async function pumpStreamingSpeech() {
       if (speechSentenceQueue.size) {
         const continued = await waitForSpeechPause(SPEECH_CHUNK_PAUSE_MS, generation);
         if (!continued) {
-          speechSentenceQueue.cancel();
+          if (generation === speechGeneration) speechSentenceQueue.cancel();
           return;
         }
       }
     }
     completed = true;
   } catch (error) {
-    speechSentenceQueue.cancel();
-    console.warn('J.A.R.V.I.S. streamed speech playback failed.', error);
+    if (generation === speechGeneration) {
+      speechSentenceQueue.cancel();
+      console.warn('J.A.R.V.I.S. streamed speech playback failed.', error);
+    }
   } finally {
+    if (generation !== speechGeneration) return;
     if (!completed) speechSentenceQueue.cancel();
     streamingSpeechPump = false;
     notifyStreamingSpeechWaiters();
@@ -1807,7 +1916,8 @@ function enqueueStreamingSpeech(sentence) {
   }
   speechSentenceQueue.enqueue(spoken);
   if (cloudAudioSource && !cloudPrefetch && canPrefetchCloudChunk()) {
-    prefetchCloudChunk(chunkSpeechText(spoken)[0], speechGeneration);
+    const queued = peekCoalescedQueuedSpeech() || spoken;
+    prefetchCloudChunk(chunkSpeechText(queued)[0], speechGeneration);
   }
   void pumpStreamingSpeech();
 }
@@ -2103,6 +2213,16 @@ bind('chat-form', 'submit', (event) => {
   const message = input?.value ?? '';
   if (!message.trim()) return;
   if (input) input.value = '';
+  if (voiceSessionActive) {
+    voiceUserTyping = false;
+    clearVoiceTypingTimer();
+    liveVoiceTranscript = '';
+    const activeRecognition = recognition;
+    recognition = null;
+    if (activeRecognition) {
+      try { activeRecognition.stop(); } catch (error) { console.warn('Voice stop for typed submit failed.', error); }
+    }
+  }
   void talk(message);
 });
 
@@ -2595,7 +2715,7 @@ function updateVoiceButton() {
 }
 
 function scheduleVoiceRestart(delay = 350) {
-  if (!voiceSessionActive || chatPending || recognition) return;
+  if (!voiceSessionActive || chatPending || recognition || voiceUserTyping) return;
   if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
   voiceRestartTimer = window.setTimeout(() => {
     voiceRestartTimer = null;
@@ -2603,9 +2723,51 @@ function scheduleVoiceRestart(delay = 350) {
   }, delay);
 }
 
+function clearVoiceTypingTimer() {
+  if (voiceTypingTimer !== null) window.clearTimeout(voiceTypingTimer);
+  voiceTypingTimer = null;
+}
+
+function pauseVoiceRecognitionForTyping() {
+  if (!voiceSessionActive) return;
+  voiceUserTyping = true;
+  liveVoiceTranscript = '';
+  if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
+  voiceRestartTimer = null;
+  const activeRecognition = recognition;
+  recognition = null;
+  if (activeRecognition) {
+    try { activeRecognition.stop(); } catch (error) { console.warn('Voice pause for typing failed.', error); }
+  }
+  void stopListeningAudioMonitor();
+  setText('voice-transcript', 'VOICE PAUSED · TYPING');
+}
+
+function scheduleVoiceResumeAfterTyping() {
+  clearVoiceTypingTimer();
+  voiceTypingTimer = window.setTimeout(() => {
+    voiceTypingTimer = null;
+    voiceUserTyping = false;
+    const typed = $('message')?.value?.trim() || '';
+    if (!voiceSessionActive || chatPending || typed) return;
+    scheduleVoiceRestart(300);
+  }, VOICE_TYPING_IDLE_MS);
+}
+
+function handleVoiceTypingActivity() {
+  if (!voiceSessionActive) return;
+  pauseVoiceRecognitionForTyping();
+  scheduleVoiceResumeAfterTyping();
+}
+
 function stopVoiceSession() {
   voiceSessionActive = false;
   voiceInputPending = false;
+  liveVoiceTranscript = '';
+  voiceUserTyping = false;
+  voiceRecognitionFailures = 0;
+  voiceRecognitionLastError = '';
+  clearVoiceTypingTimer();
   cancelSpeechPlayback();
   void stopListeningAudioMonitor();
   if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
@@ -2620,7 +2782,7 @@ function stopVoiceSession() {
 }
 
 function startVoiceRecognition() {
-  if (!voiceSessionActive || recognition || chatPending) return;
+  if (!voiceSessionActive || recognition || chatPending || voiceUserTyping) return;
   const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognitionAPI) {
     stopVoiceSession();
@@ -2637,8 +2799,8 @@ function startVoiceRecognition() {
     activeRecognition.continuous = false;
     activeRecognition.interimResults = true;
     activeRecognition.maxAlternatives = 1;
-    const messageInput = $('message');
-    if (messageInput) messageInput.value = '';
+    liveVoiceTranscript = '';
+    voiceRecognitionLastError = '';
     setText('voice-transcript', 'LISTENING · SPEAK WHEN READY');
     voiceInputPending = true;
     updateVoiceButton();
@@ -2653,19 +2815,28 @@ function startVoiceRecognition() {
     activeRecognition.onresult = (event) => {
       if (recognition !== activeRecognition) return;
       const transcript = getSpeechTranscript(event.results);
-      if (transcript && messageInput) messageInput.value = transcript;
+      liveVoiceTranscript = transcript;
       setText('voice-transcript', transcript ? `LIVE TRANSCRIPT · ${transcript}` : 'LISTENING · SPEAK WHEN READY');
     };
 
     activeRecognition.onerror = (event) => {
       if (recognition !== activeRecognition) return;
       const error = event.error || 'unknown';
+      voiceRecognitionLastError = error;
       if (error === 'not-allowed' || error === 'service-not-allowed') {
         stopVoiceSession();
         respond('Microphone access is blocked. Allow microphone access for this website in iPhone Settings, then start a new voice session.');
-      } else if (error === 'no-speech') {
+        return;
+      }
+      if (error === 'no-speech') {
         setAssistantMode('listening', 'NO SPEECH DETECTED · LISTENING AGAIN');
       } else if (error !== 'aborted') {
+        voiceRecognitionFailures += 1;
+        if (speechRecognitionRetryDelayMs(voiceRecognitionFailures) == null) {
+          stopVoiceSession();
+          respond('Voice recognition kept failing, so I stopped listening. Tap MIC to try again, or type your command.');
+          return;
+        }
         setAssistantMode('responding', 'VOICE INPUT INTERRUPTED · RESTARTING');
       }
       if (error === 'audio-capture') micAudioMonitorDisabled = true;
@@ -2677,7 +2848,8 @@ function startVoiceRecognition() {
       if (recognition !== activeRecognition) return;
       recognition = null;
       void stopListeningAudioMonitor();
-      const transcript = messageInput?.value?.trim() || '';
+      const transcript = liveVoiceTranscript.trim();
+      liveVoiceTranscript = '';
       if (transcript) setText('voice-transcript', `HEARD · ${transcript}`);
       voiceInputPending = false;
       updateVoiceButton();
@@ -2686,13 +2858,26 @@ function startVoiceRecognition() {
         if (!chatPending) setAssistantMode('idle');
         return;
       }
+      if (voiceUserTyping) return;
 
       if (transcript) {
-        if (messageInput) messageInput.value = '';
+        voiceRecognitionFailures = 0;
+        voiceRecognitionLastError = '';
         setAssistantMode('thinking', 'PROCESSING YOUR VOICE REQUEST');
         void talk(transcript).finally(() => scheduleVoiceRestart(450));
       } else {
-        scheduleVoiceRestart(300);
+        const recoverableError = voiceRecognitionLastError
+          && voiceRecognitionLastError !== 'no-speech'
+          && voiceRecognitionLastError !== 'aborted';
+        const delay = recoverableError
+          ? speechRecognitionRetryDelayMs(voiceRecognitionFailures)
+          : 300;
+        if (delay == null) {
+          stopVoiceSession();
+          respond('Voice recognition kept failing, so I stopped listening. Tap MIC to try again, or type your command.');
+          return;
+        }
+        scheduleVoiceRestart(delay);
       }
     };
 
@@ -2700,6 +2885,7 @@ function startVoiceRecognition() {
   } catch (error) {
     recognition = null;
     voiceInputPending = false;
+    liveVoiceTranscript = '';
     void stopListeningAudioMonitor();
     console.warn('J.A.R.V.I.S. could not start voice recognition.', error);
     stopVoiceSession();
@@ -2838,7 +3024,19 @@ document.addEventListener('visibilitychange', () => {
 bind('message', 'focus', () => {
   if (!chatPending && !recognition) setAssistantMode('responding', 'COMMAND INPUT READY');
 });
+bind('message', 'input', () => {
+  handleVoiceTypingActivity();
+});
+bind('message', 'keydown', () => {
+  handleVoiceTypingActivity();
+});
 bind('message', 'blur', () => {
+  if (voiceSessionActive) {
+    clearVoiceTypingTimer();
+    voiceUserTyping = false;
+    const typed = $('message')?.value?.trim() || '';
+    if (!typed && !chatPending) scheduleVoiceRestart(300);
+  }
   if (!chatPending && !recognition) setAssistantMode('idle');
 });
 
@@ -2846,6 +3044,9 @@ window.addEventListener('pagehide', () => {
   if (reminderTimer !== null) window.clearInterval(reminderTimer);
   voiceSessionActive = false;
   voiceInputPending = false;
+  liveVoiceTranscript = '';
+  voiceUserTyping = false;
+  clearVoiceTypingTimer();
   if (voiceRestartTimer !== null) window.clearTimeout(voiceRestartTimer);
   voiceRestartTimer = null;
   if (recognition) {

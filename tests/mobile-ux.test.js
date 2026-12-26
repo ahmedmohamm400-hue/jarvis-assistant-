@@ -495,7 +495,10 @@ test("pageshow restarts reminder checks and the active Focus Studio interval aft
     voiceSessionActive: true,
     voiceInputPending: true,
     voiceRestartTimer: null,
+    liveVoiceTranscript: "",
+    voiceUserTyping: false,
     recognition: null,
+    clearVoiceTypingTimer() {},
     checkDueReminders() {
       reminderChecks.push(Date.now());
     },
