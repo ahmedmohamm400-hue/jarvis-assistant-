@@ -20,8 +20,9 @@ const SEARCH_PROVIDER_TIMEOUT_MS = 6_000;
 const CHAT_TIMEOUT_MS = 28_000;
 const CHAT_PROVIDER_TIMEOUT_MS = 10_000;
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
-const WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+export const WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const GENERIC_SERVER_ERROR = "The server could not complete the request.";
+const INCOMPLETE_REPLY_MESSAGE = "The AI service returned an incomplete response. Please try again.";
 
 const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
   status,
@@ -436,6 +437,58 @@ function providerError(message, statusCode = 502) {
   return error;
 }
 
+function incompleteReplyError() {
+  return providerError(INCOMPLETE_REPLY_MESSAGE, 502);
+}
+
+function normalisedFinishReason(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function groqFinishReason(payload) {
+  return normalisedFinishReason(payload?.choices?.[0]?.finish_reason);
+}
+
+function geminiFinishReason(payload) {
+  return normalisedFinishReason(
+    payload?.candidates?.[0]?.finishReason || payload?.candidates?.[0]?.finish_reason
+  );
+}
+
+function workersAiFinishReason(payload) {
+  return groqFinishReason(payload)
+    || groqFinishReason(payload?.result)
+    || normalisedFinishReason(payload?.finish_reason)
+    || normalisedFinishReason(payload?.result?.finish_reason);
+}
+
+function isTruncatedFinishReason(reason) {
+  const value = normalisedFinishReason(reason);
+  return value === "length" || value === "max_tokens";
+}
+
+function isSuccessfulFinishReason(reason) {
+  const value = normalisedFinishReason(reason);
+  return value === "stop" || value === "end_turn" || value === "eos";
+}
+
+function streamReachedSuccessfulEnd({ sawDone, finishReason }) {
+  if (isTruncatedFinishReason(finishReason)) return false;
+  return Boolean(sawDone) || isSuccessfulFinishReason(finishReason);
+}
+
+function assertCompleteFinishReason(reason) {
+  if (isTruncatedFinishReason(reason)) throw incompleteReplyError();
+}
+
+function markPartialStreamError(error, producedTokens, reply) {
+  if (producedTokens) {
+    error.producedTokens = true;
+    error.partialReply = String(reply || "").trim();
+  }
+  return error;
+}
+
 async function completeWithGroq({ env, messages, message, researching, timeoutMs, signal }) {
   const { response, data } = await fetchJson("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -457,6 +510,7 @@ async function completeWithGroq({ env, messages, message, researching, timeoutMs
   if (typeof reply !== "string" || !reply.trim()) {
     throw providerError("The AI service returned an empty response. Please try again.");
   }
+  assertCompleteFinishReason(groqFinishReason(data));
   return { reply: reply.trim(), usage: cleanUsage(data.usage), provider: "groq" };
 }
 
@@ -519,15 +573,27 @@ async function completeWithGemini({ env, systemPrompt, history, userContent, tim
   }
   const reply = geminiReply(data);
   if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
+  assertCompleteFinishReason(geminiFinishReason(data));
   return { reply, usage: geminiUsage(data), provider: "gemini" };
+}
+
+function openaiMessageContent(payload) {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => typeof part === "string" ? part : String(part?.text || "")).join("");
+  }
+  return "";
 }
 
 function workersAiReply(data) {
   if (typeof data === "string") return data.trim();
   if (typeof data?.response === "string") return data.response.trim();
   if (typeof data?.result?.response === "string") return data.result.response.trim();
-  const nested = data?.choices?.[0]?.message?.content;
-  return typeof nested === "string" ? nested.trim() : "";
+  const nested = openaiMessageContent(data) || openaiMessageContent(data?.result);
+  if (nested.trim()) return nested.trim();
+  const delta = groqDeltaToken(data) || groqDeltaToken(data?.result);
+  return typeof delta === "string" ? delta.trim() : "";
 }
 
 async function completeWithWorkersAi({ env, messages, timeoutMs, signal }) {
@@ -549,7 +615,8 @@ async function completeWithWorkersAi({ env, messages, timeoutMs, signal }) {
       ]);
       const reply = workersAiReply(result);
       if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
-      return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
+      assertCompleteFinishReason(workersAiFinishReason(result));
+      return { reply, usage: cleanUsage(result?.usage || result?.result?.usage), provider: "workers-ai" };
     } finally {
       clearTimeout(timer);
       unbind();
@@ -581,6 +648,7 @@ async function completeWithWorkersAi({ env, messages, timeoutMs, signal }) {
   }
   const reply = workersAiReply(data);
   if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
+  assertCompleteFinishReason(workersAiFinishReason(data));
   return { reply, usage: cleanUsage(data?.result?.usage || data?.usage), provider: "workers-ai" };
 }
 
@@ -625,7 +693,8 @@ function isReadableStreamLike(value) {
 function workersAiDeltaToken(payload) {
   if (typeof payload?.response === "string") return payload.response;
   if (typeof payload?.result?.response === "string") return payload.result.response;
-  return "";
+  const openai = groqDeltaToken(payload) || groqDeltaToken(payload?.result);
+  return openai || "";
 }
 
 function parseSseBlocks(buffer, flush = false) {
@@ -657,6 +726,8 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
   let reply = "";
   let usage = null;
   let reader = null;
+  let sawDone = false;
+  let finishReason = "";
 
   const abortUpstream = () => {
     controller.abort();
@@ -674,11 +745,15 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
 
   const consumeEvents = (events) => {
     for (const data of events) {
-      if (data === "[DONE]") continue;
+      if (data === "[DONE]") {
+        sawDone = true;
+        continue;
+      }
       let payload;
       try { payload = JSON.parse(data); }
       catch { continue; }
       usage = streamUsage(payload) || usage;
+      finishReason = groqFinishReason(payload) || finishReason;
       const reasoning = groqReasoningDelta(payload);
       if (reasoning !== null && !producedTokens) {
         armTimer(remainingMs(deadline));
@@ -727,8 +802,7 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
         if (reader) {
           try { await reader.cancel(); } catch { /* already closed */ }
         }
-        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
-        break;
+        throw timeoutError("The AI service took too long to respond. Please try again.");
       }
       const { value, done } = await reader.read();
       if (done) {
@@ -744,18 +818,18 @@ async function streamWithGroq({ env, messages, message, researching, timeoutMs, 
 
     const trimmed = reply.trim();
     if (!trimmed) throw providerError("The AI service returned an empty response. Please try again.");
+    if (!streamReachedSuccessfulEnd({ sawDone, finishReason })) throw incompleteReplyError();
     return { reply: trimmed, usage, provider: "groq" };
   } catch (error) {
     if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
     if (error?.name === "AbortError") {
-      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "groq" };
-      throw timeoutError("The AI service took too long to respond. Please try again.");
+      throw markPartialStreamError(
+        timeoutError("The AI service took too long to respond. Please try again."),
+        producedTokens,
+        reply
+      );
     }
-    if (producedTokens) {
-      error.producedTokens = true;
-      error.partialReply = reply.trim();
-    }
-    throw error;
+    throw markPartialStreamError(error, producedTokens, reply);
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener("abort", abortUpstream);
@@ -774,6 +848,8 @@ async function streamWithGemini({ env, systemPrompt, history, userContent, timeo
   let reply = "";
   let usage = null;
   let reader = null;
+  let sawDone = false;
+  let finishReason = "";
 
   const abortUpstream = () => {
     controller.abort();
@@ -791,11 +867,15 @@ async function streamWithGemini({ env, systemPrompt, history, userContent, timeo
 
   const consumeEvents = (events) => {
     for (const data of events) {
-      if (data === "[DONE]") continue;
+      if (data === "[DONE]") {
+        sawDone = true;
+        continue;
+      }
       let payload;
       try { payload = JSON.parse(data); }
       catch { continue; }
       usage = geminiUsage(payload) || usage;
+      finishReason = geminiFinishReason(payload) || finishReason;
       if (geminiHasThoughtDelta(payload) && !producedTokens) {
         armTimer(remainingMs(deadline));
       }
@@ -842,8 +922,7 @@ async function streamWithGemini({ env, systemPrompt, history, userContent, timeo
         if (reader) {
           try { await reader.cancel(); } catch { /* already closed */ }
         }
-        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
-        break;
+        throw timeoutError("The AI service took too long to respond. Please try again.");
       }
       const { value, done } = await reader.read();
       if (done) {
@@ -860,18 +939,18 @@ async function streamWithGemini({ env, systemPrompt, history, userContent, timeo
 
     const trimmed = reply.trim();
     if (!trimmed) throw providerError("The AI service returned an empty response. Please try again.");
+    if (!streamReachedSuccessfulEnd({ sawDone, finishReason })) throw incompleteReplyError();
     return { reply: trimmed, usage, provider: "gemini" };
   } catch (error) {
     if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
     if (error?.name === "AbortError") {
-      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "gemini" };
-      throw timeoutError("The AI service took too long to respond. Please try again.");
+      throw markPartialStreamError(
+        timeoutError("The AI service took too long to respond. Please try again."),
+        producedTokens,
+        reply
+      );
     }
-    if (producedTokens) {
-      error.producedTokens = true;
-      error.partialReply = reply.trim();
-    }
-    throw error;
+    throw markPartialStreamError(error, producedTokens, reply);
   } finally {
     clearTimeout(timer);
     unbind();
@@ -890,6 +969,8 @@ async function consumeWorkersAiSse({ stream, timeoutMs, deadline, onToken, signa
   let reply = "";
   let usage = null;
   let reader = null;
+  let sawDone = false;
+  let finishReason = "";
 
   const abortUpstream = () => {
     timedOut = true;
@@ -907,11 +988,15 @@ async function consumeWorkersAiSse({ stream, timeoutMs, deadline, onToken, signa
 
   const consumeEvents = (events) => {
     for (const data of events) {
-      if (data === "[DONE]") continue;
+      if (data === "[DONE]") {
+        sawDone = true;
+        continue;
+      }
       let payload;
       try { payload = JSON.parse(data); }
       catch { continue; }
       usage = cleanUsage(payload?.usage || payload?.result?.usage) || usage;
+      finishReason = workersAiFinishReason(payload) || finishReason;
       const token = workersAiDeltaToken(payload);
       if (!token) continue;
       if (!producedTokens) {
@@ -934,8 +1019,7 @@ async function consumeWorkersAiSse({ stream, timeoutMs, deadline, onToken, signa
         if (reader) {
           try { await reader.cancel(); } catch { /* already closed */ }
         }
-        if (!producedTokens) throw timeoutError("The AI service took too long to respond. Please try again.");
-        break;
+        throw timeoutError("The AI service took too long to respond. Please try again.");
       }
       const { value, done } = await reader.read();
       if (done) {
@@ -955,18 +1039,19 @@ async function consumeWorkersAiSse({ stream, timeoutMs, deadline, onToken, signa
       if (timedOut) throw timeoutError("The AI service took too long to respond. Please try again.");
       throw providerError("The AI service returned an empty response. Please try again.");
     }
+    if (timedOut) throw timeoutError("The AI service took too long to respond. Please try again.");
+    if (!streamReachedSuccessfulEnd({ sawDone, finishReason })) throw incompleteReplyError();
     return { reply: trimmed, usage, provider: "workers-ai" };
   } catch (error) {
     if (signal?.aborted || error?.cancelled) throw cancelledStreamError();
     if (timedOut || error?.name === "AbortError") {
-      if (producedTokens && reply.trim()) return { reply: reply.trim(), usage, provider: "workers-ai" };
-      throw timeoutError("The AI service took too long to respond. Please try again.");
+      throw markPartialStreamError(
+        timeoutError("The AI service took too long to respond. Please try again."),
+        producedTokens,
+        reply
+      );
     }
-    if (producedTokens) {
-      error.producedTokens = true;
-      error.partialReply = reply.trim();
-    }
-    throw error;
+    throw markPartialStreamError(error, producedTokens, reply);
   } finally {
     clearTimeout(timer);
     unbind();
@@ -999,8 +1084,9 @@ async function streamWithWorkersAi({ env, messages, timeoutMs, deadline, onToken
       if (!stream) {
         const reply = workersAiReply(result);
         if (!reply) throw providerError("The AI service returned an empty response. Please try again.");
+        assertCompleteFinishReason(workersAiFinishReason(result));
         if (typeof onToken === "function") onToken(reply);
-        return { reply, usage: cleanUsage(result?.usage), provider: "workers-ai" };
+        return { reply, usage: cleanUsage(result?.usage || result?.result?.usage), provider: "workers-ai" };
       }
       return await consumeWorkersAiSse({
         stream,
@@ -1046,9 +1132,6 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
       });
     } catch (error) {
       if (error?.cancelled || signal?.aborted) throw error;
-      if (error?.producedTokens && error.partialReply) {
-        return { reply: error.partialReply, usage: null, provider: "groq" };
-      }
       if (error?.producedTokens) throw error;
       lastError = error;
     }
@@ -1070,9 +1153,6 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
       });
     } catch (error) {
       if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
-      if (error?.producedTokens && error.partialReply) {
-        return { reply: error.partialReply, usage: null, provider: "gemini" };
-      }
       if (error?.producedTokens) throw error;
       lastError = error;
     }
@@ -1092,9 +1172,6 @@ async function completeChatStreaming({ env, systemPrompt, history, userContent, 
       });
     } catch (error) {
       if (error?.cancelled || signal?.aborted) throw error?.cancelled ? error : cancelledStreamError();
-      if (error?.producedTokens && error.partialReply) {
-        return { reply: error.partialReply, usage: null, provider: "workers-ai" };
-      }
       if (error?.producedTokens) throw error;
       lastError = error;
     }

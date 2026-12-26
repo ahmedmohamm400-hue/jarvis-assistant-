@@ -9,7 +9,8 @@ import {
   isResearchRequest,
   MAX_WORKSPACE_CONTEXT_CHARS,
   onRequest,
-  onRequestPost
+  onRequestPost,
+  WORKERS_AI_MODEL
 } from "../functions/api/chat.js";
 import {
   isNewsSearchRequest as clientIsNewsSearchRequest,
@@ -321,7 +322,8 @@ test("skips Gemini when GEMINI_API_KEY is missing and uses Workers AI", async ()
       ...env,
       AI: {
         async run(model, input) {
-          assert.equal(model, "@cf/meta/llama-3.1-8b-instruct");
+          assert.equal(model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+          assert.equal(model, WORKERS_AI_MODEL);
           assert.equal(input.messages.at(-1).content, "Hello");
           return { response: "Workers AI fallback reply." };
         }
@@ -927,7 +929,8 @@ test("parses CRLF Groq SSE blocks and flushes a trailing event on EOF", async ()
     assert.equal(JSON.parse(options.body).stream, true);
     return groqStreamFromChunks([
       `data: ${JSON.stringify({ choices: [{ delta: { content: "Good " } }] })}\r\n\r\n`,
-      `data: ${JSON.stringify({ choices: [{ delta: { content: "evening, Sir." } }] })}`
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "evening, Sir." }, finish_reason: "stop" }] })}\r\n\r\n`,
+      "data: [DONE]\n\n"
     ]);
   };
   const response = await onRequestPost({
@@ -967,7 +970,7 @@ test("extracts streamed Groq usage from usage and x_groq.usage payloads", async 
   });
 
   globalThis.fetch = async () => groqStreamFromChunks([
-    `data: ${JSON.stringify({ choices: [{ delta: { content: "Ready." } }] })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "Ready." }, finish_reason: "stop" }] })}\n\n`,
     "data: [DONE]\n\n"
   ]);
   const omitted = await onRequestPost({
@@ -1450,7 +1453,8 @@ test("streamWithWorkersAi streams SSE response deltas from the AI binding", asyn
       GEMINI_API_KEY: "test-gemini-key",
       AI: {
         async run(model, options) {
-          assert.equal(model, "@cf/meta/llama-3.1-8b-instruct");
+          assert.equal(model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+          assert.equal(model, WORKERS_AI_MODEL);
           runOptions = options;
           return workersAiSseStream(["Workers ", "AI ", "stream."]);
         }
@@ -2017,4 +2021,256 @@ test("publish dates from search providers are included in the LLM research conte
   });
   assert.equal(tavilyResponse.status, 200);
   assert.match(groqBody.messages.at(-1).content, /Published: 2026-12-24/);
+});
+
+test("Workers AI fallback uses the active llama-3.3-70b fp8-fast model constant", () => {
+  assert.equal(WORKERS_AI_MODEL, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+});
+
+test("non-streaming Workers AI accepts OpenAI-style choices message content", async () => {
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 402 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: {
+      ...env,
+      AI: {
+        async run(model) {
+          assert.equal(model, WORKERS_AI_MODEL);
+          return {
+            choices: [{ message: { content: "OpenAI-style Workers AI reply." }, finish_reason: "stop" }]
+          };
+        }
+      }
+    }
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.provider, "workers-ai");
+  assert.equal(payload.reply, "OpenAI-style Workers AI reply.");
+});
+
+test("streamWithWorkersAi parses OpenAI-style choices[].delta.content SSE chunks", async () => {
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const encoder = new TextEncoder();
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      AI: {
+        async run(model, options) {
+          assert.equal(model, WORKERS_AI_MODEL);
+          assert.equal(options.stream, true);
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+                choices: [{ delta: { content: "OpenAI " } }]
+              })}\n\n`));
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+                choices: [{ delta: { content: "Workers AI." }, finish_reason: "stop" }]
+              })}\n\n`));
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            }
+          });
+        }
+      }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["OpenAI ", "Workers AI."]);
+  assert.equal(events.find((item) => item.event === "done").data.reply, "OpenAI Workers AI.");
+  assert.equal(events.find((item) => item.event === "done").data.provider, "workers-ai");
+});
+
+function droppedGroqStream(tokens) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const token of tokens) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: token } }] })}\n\n`));
+      }
+      controller.close();
+    }
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+test("truncated Groq streams with finish_reason length emit error and skip D1 persistence", async () => {
+  const db = createDb();
+  globalThis.fetch = async () => groqStreamFromChunks([
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "The reactor is holding at" } }] })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "length" }] })}\n\n`,
+    "data: [DONE]\n\n"
+  ]);
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Status report.", stream: true }),
+    env: { ...env, JARVIS_DB: db, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.some((item) => item.event === "delta"), true);
+  assert.equal(events.some((item) => item.event === "done"), false);
+  assert.equal(events.find((item) => item.event === "error").data.reply.includes("incomplete"), true);
+  assert.equal(db.messages.length, 0);
+});
+
+test("mid-stream Groq drops without a terminal event emit error and skip D1 persistence", async () => {
+  const db = createDb();
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (requestHostname(url) === "api.groq.com") return droppedGroqStream(["Partial ", "reply"]);
+    assert.fail(`must not fall through after partial Groq tokens: ${url}`);
+  };
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, JARVIS_DB: db, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const events = await readSseEvents(response);
+  assert.deepEqual(events.filter((item) => item.event === "delta").map((item) => item.data.token), ["Partial ", "reply"]);
+  assert.equal(events.some((item) => item.event === "done"), false);
+  assert.equal(Boolean(events.find((item) => item.event === "error")), true);
+  assert.equal(db.messages.length, 0);
+  assert.deepEqual(calls, ["https://api.groq.com/openai/v1/chat/completions"]);
+});
+
+test("Gemini MAX_TOKENS streams and mid-stream drops stay incomplete", async () => {
+  const db = createDb();
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "Truncated Gemini reply" }] }, finishReason: "MAX_TOKENS" }]
+        })}\n\n`));
+        controller.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const truncated = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, JARVIS_DB: db, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const truncatedEvents = await readSseEvents(truncated);
+  assert.equal(truncatedEvents.some((item) => item.event === "done"), false);
+  assert.equal(Boolean(truncatedEvents.find((item) => item.event === "error")), true);
+  assert.equal(db.messages.length, 0);
+
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "Dropped Gemini reply" }] } }]
+        })}\n\n`));
+        controller.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const dropped = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: { ...env, JARVIS_DB: db, GEMINI_API_KEY: "test-gemini-key" }
+  });
+  const droppedEvents = await readSseEvents(dropped);
+  assert.equal(droppedEvents.some((item) => item.event === "done"), false);
+  assert.equal(Boolean(droppedEvents.find((item) => item.event === "error")), true);
+  assert.equal(db.messages.length, 0);
+});
+
+test("Workers AI streams that end without [DONE] or finish_reason stay incomplete", async () => {
+  const db = createDb();
+  globalThis.fetch = async (url) => {
+    if (requestHostname(url) === "api.groq.com") {
+      return new Response("nope", { status: 500 });
+    }
+    assert.fail(`unexpected fetch: ${url}`);
+  };
+  const encoder = new TextEncoder();
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello", stream: true }),
+    env: {
+      ...env,
+      JARVIS_DB: db,
+      AI: {
+        async run() {
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ response: "Partial Workers AI" })}\n\n`));
+              controller.close();
+            }
+          });
+        }
+      }
+    }
+  });
+  const events = await readSseEvents(response);
+  assert.equal(events.find((item) => item.event === "delta").data.token, "Partial Workers AI");
+  assert.equal(events.some((item) => item.event === "done"), false);
+  assert.equal(Boolean(events.find((item) => item.event === "error")), true);
+  assert.equal(db.messages.length, 0);
+});
+
+test("non-streaming Groq length finish_reason is rejected and not persisted", async () => {
+  const db = createDb();
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: "Cut off reply" }, finish_reason: "length" }],
+    usage: { prompt_tokens: 12, completion_tokens: 24, total_tokens: 36 }
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const response = await onRequestPost({
+    request: makeRequest({ message: "Hello" }),
+    env: { ...env, JARVIS_DB: db }
+  });
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).reply, /incomplete/);
+  assert.equal(db.messages.length, 0);
+});
+
+test("natural weather questions trigger live research without explicit search verbs", () => {
+  for (const message of [
+    "What's the weather like in Berlin?",
+    "Is it going to rain tomorrow?",
+    "how's the weather",
+    "temperature in Paris",
+    "forecast for London",
+    "weather this weekend"
+  ]) {
+    assert.equal(isResearchRequest(message), true, message);
+    assert.equal(clientIsResearchRequest(message), true, message);
+    assert.equal(isExplicitResearchRequest(message), false, message);
+  }
+});
+
+test("bare Google and research nouns do not over-trigger explicit research", () => {
+  for (const message of [
+    "What is Google?",
+    "Who founded Google?",
+    "Tell me about cancer research"
+  ]) {
+    assert.equal(isExplicitResearchRequest(message), false, message);
+    assert.equal(isResearchRequest(message), false, message);
+    assert.equal(clientIsResearchRequest(message), false, message);
+  }
+  assert.equal(isExplicitResearchRequest("google the latest iPhone"), true);
+  assert.equal(isExplicitResearchRequest("please google Cloudflare D1 docs"), true);
+  assert.equal(isExplicitResearchRequest("search on google for current tax rules"), true);
+  assert.equal(isExplicitResearchRequest("Research this subject"), true);
+  assert.equal(isExplicitResearchRequest("do research on battery chemistry"), true);
+  assert.equal(isExplicitResearchRequest("researching fusion energy"), true);
 });

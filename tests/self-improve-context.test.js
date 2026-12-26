@@ -21,9 +21,11 @@ function largeSource({ lines = 900, markerLine = 860, marker = 'uniqueLabRecover
   return rows.join('\n');
 }
 
-test('self-improve context budgets stay above the old 12 KB / 48 KB caps', () => {
-  assert.equal(MAX_FILE_CONTEXT_CHARS > 12_000, true);
-  assert.equal(MAX_TOTAL_CONTEXT_CHARS > 48_000, true);
+test('self-improve context budgets stay within the Groq free-tier 12k–16k character window', () => {
+  assert.equal(MAX_TOTAL_CONTEXT_CHARS >= 12_000, true);
+  assert.equal(MAX_TOTAL_CONTEXT_CHARS <= 16_000, true);
+  assert.equal(MAX_FILE_CONTEXT_CHARS <= MAX_TOTAL_CONTEXT_CHARS, true);
+  assert.equal(MAX_FILE_CONTEXT_CHARS > 0, true);
 });
 
 test('selectRelevantSourceContext keeps files that already fit the budget intact', () => {
@@ -82,6 +84,8 @@ test('buildSourceContext keeps every full-sized allowed file non-empty and prefe
   const generic = buildSourceContext(files, 'Improve the assistant dashboard behaviour');
   const genericTotal = Object.values(generic).reduce((sum, chunk) => sum + chunk.length, 0);
   assert.equal(genericTotal <= MAX_TOTAL_CONTEXT_CHARS, true);
+  assert.equal(genericTotal <= 16_000, true);
+  assert.equal(genericTotal >= 12_000, true);
   for (const path of SOURCE_PATHS) {
     assert.equal(typeof generic[path], 'string', `${path} should be present`);
     assert.equal(generic[path].length > 0, true, `${path} should be non-empty`);
