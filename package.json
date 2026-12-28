@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@cloudflare/pages-functions": "0.1.23",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "wrangler": "4.177.0"
   }
 }
