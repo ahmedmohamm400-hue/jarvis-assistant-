@@ -225,3 +225,21 @@ export function collectBackupPayload(storage) {
   }
   return payload;
 }
+
+export const REPLACE_SHARED_MEMORIES_CONFIRM =
+  'Replace shared memories synced across all devices with this backup? Shared memories synced across all devices will be replaced. Cancel to merge new memories from this backup instead.';
+
+export function backupHasMemoriesArray(data) {
+  return Boolean(data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.memories));
+}
+
+export function planBackupMemorySync(data, { replaceConfirmed = false } = {}) {
+  if (!backupHasMemoriesArray(data)) {
+    return { sync: false, replace: false, memories: null };
+  }
+  return {
+    sync: true,
+    replace: replaceConfirmed === true,
+    memories: data.memories
+  };
+}

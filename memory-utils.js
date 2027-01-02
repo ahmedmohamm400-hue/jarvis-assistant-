@@ -48,6 +48,27 @@ export function canonicalMemoryText(value) {
   return typeof value === 'string' ? value.toLocaleLowerCase().replace(/\s+/g, ' ').trim() : '';
 }
 
+export function mergeMemoriesByIdOrText(existing, incoming) {
+  const merged = [];
+  const seenIds = new Set();
+  const seenText = new Set();
+  const take = (item) => {
+    if (!item || typeof item !== 'object') return;
+    const text = typeof item.text === 'string' ? item.text : '';
+    const canonical = canonicalMemoryText(text);
+    if (!canonical) return;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id && seenIds.has(id)) return;
+    if (seenText.has(canonical)) return;
+    if (id) seenIds.add(id);
+    seenText.add(canonical);
+    merged.push(item);
+  };
+  for (const item of Array.isArray(existing) ? existing : []) take(item);
+  for (const item of Array.isArray(incoming) ? incoming : []) take(item);
+  return merged;
+}
+
 export function shouldImportLocalMemories({ memories, localMemories, memoriesImported } = {}) {
   if (memoriesImported === true) return false;
   const serverCount = Array.isArray(memories) ? memories.length : 0;

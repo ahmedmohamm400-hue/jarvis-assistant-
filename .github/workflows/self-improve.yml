@@ -39,6 +39,7 @@ jobs:
       - name: Generate a bounded application patch
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           JARVIS_IMPROVEMENT_REQUEST: ${{ inputs.request }}
         run: node scripts/self-improve.mjs | tee /tmp/jarvis-proposal.json
 
