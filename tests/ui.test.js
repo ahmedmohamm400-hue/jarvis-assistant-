@@ -694,10 +694,13 @@ test("backup restore clears existing keys and checks every storage write", () =>
   assert.match(js, /set: \(key, value\) => storage\.set\(key, value\)/);
   assert.match(js, /if \(!restored\) \{\s+showToast\('Could not restore this backup\. Check available browser storage\.', 'error'\);\s+return;/);
   assert.match(js, /async function syncRestoredMemories\(/);
-  assert.match(js, /const memoriesSynced = await syncRestoredMemories\(Array\.isArray\(values\.memories\) \? values\.memories : \[\]\);/);
+  assert.match(js, /planBackupMemorySync\(data, \{ replaceConfirmed: replaceSharedMemories \}\)/);
+  assert.match(js, /if \(memoryPlan\.sync\) \{\s+const memoriesSynced = await syncRestoredMemories\(values\.memories, \{ replace: memoryPlan\.replace \}\);/);
   assert.match(js, /if \(!memoriesSynced\) return;/);
+  assert.match(js, /window\.confirm\(REPLACE_SHARED_MEMORIES_CONFIRM\)/);
   const restoreSync = js.slice(js.indexOf("async function syncRestoredMemories("), js.indexOf("async function syncMemoryDelete("));
-  assert.match(restoreSync, /JSON\.stringify\(\{ memories: restored, replace: true \}\)/);
+  assert.match(restoreSync, /if \(!Array\.isArray\(memories\)\) return true;/);
+  assert.match(restoreSync, /JSON\.stringify\(replace \? \{ memories: restored, replace: true \} : \{ memories: restored \}\)/);
   assert.match(restoreSync, /MEMORIES_IMPORTED_STORAGE_KEY, false/);
   assert.doesNotMatch(restoreSync, /\/api\/memories\?all=1/);
   assert.match(restoreSync, /showToast\(error\?\.message \|\| 'I could not sync restored memories to the server\.', 'error'\)/);

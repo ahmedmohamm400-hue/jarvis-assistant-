@@ -30,6 +30,7 @@ import {
   MAX_MEMORIES,
   MEMORIES_IMPORTED_STORAGE_KEY,
   MEMORY_CATEGORIES,
+  mergeMemoriesByIdOrText,
   parseRememberCommand,
   selectRelevantMemories,
   shouldImportLocalMemories
@@ -44,6 +45,7 @@ import {
 } from './conversation-utils.js';
 import {
   BACKUP_KEYS,
+  backupHasMemoriesArray,
   cleanFocusSessions,
   cleanFocusTimer,
   cleanGoals,
@@ -53,6 +55,8 @@ import {
   cleanVoiceLanguage,
   clearBackupKeys,
   clearJarvisStorage,
+  planBackupMemorySync,
+  REPLACE_SHARED_MEMORIES_CONFIRM,
   restoreBackupValues
 } from './backup-utils.js';
 import { pulseSpeechBoundary, resetAudioReactive, setAudioLevel } from './orb.js';
@@ -808,16 +812,19 @@ async function syncMemoryUpsert(memory) {
   }
 }
 
-async function syncRestoredMemories(memories) {
+async function syncRestoredMemories(memories, { replace = false } = {}) {
+  if (!Array.isArray(memories)) return true;
   if (!isChatUnlocked()) return true;
   const restored = cleanMemories(memories);
+  if (!replace && restored.length === 0) return true;
   try {
     const saved = await readMemoriesResponse(await fetch('/api/memories', {
       method: 'POST',
       headers: memoryAuthHeaders(),
-      body: JSON.stringify({ memories: restored, replace: true })
+      body: JSON.stringify(replace ? { memories: restored, replace: true } : { memories: restored })
     }));
     if (Array.isArray(saved.memories)) applySavedMemories(saved.memories);
+    else if (!replace) applySavedMemories(mergeMemoriesByIdOrText(state.memories, restored));
     storage.set(MEMORIES_IMPORTED_STORAGE_KEY, true);
     setMemorySyncBadge(true);
     return true;
@@ -3554,8 +3561,17 @@ bind('import-data-file', 'change', async (event) => {
     if (payload?.app !== 'J.A.R.V.I.S.' || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) throw new Error('This is not a J.A.R.V.I.S. backup.');
     if (!window.confirm('Restore this backup? Existing J.A.R.V.I.S. data on this device will be replaced.')) { event.target.value = ''; return; }
     const data = payload.data;
+    const replaceSharedMemories = backupHasMemoriesArray(data)
+      ? window.confirm(REPLACE_SHARED_MEMORIES_CONFIRM)
+      : false;
+    const memoryPlan = planBackupMemorySync(data, { replaceConfirmed: replaceSharedMemories });
     const values = {};
-    if (Array.isArray(data.memories)) values.memories = cleanMemories(data.memories);
+    if (memoryPlan.sync) {
+      const incomingMemories = cleanMemories(memoryPlan.memories);
+      values.memories = memoryPlan.replace
+        ? incomingMemories
+        : mergeMemoriesByIdOrText(cleanMemories(storage.get('memories', [])), incomingMemories);
+    }
     if (Array.isArray(data.tasks)) values.tasks = cleanTasks(data.tasks);
     if (Array.isArray(data.transactions)) values.transactions = cleanTransactions(data.transactions);
     if (Array.isArray(data.reminders)) values.reminders = cleanReminders(data.reminders);
@@ -3573,6 +3589,7 @@ bind('import-data-file', 'change', async (event) => {
     if (data.voicePitch !== undefined) values.voicePitch = clampSpeechPitch(data.voicePitch);
     const restoredFocusTimer = cleanFocusTimer(data.focusTimer);
     if (restoredFocusTimer) values.focusTimer = restoredFocusTimer;
+    const preservedMemories = memoryPlan.sync ? null : storage.get('memories', null);
     const restored = restoreBackupValues(values, {
       storage: localStorage,
       clearBackupKeys: () => clearBackupKeys(localStorage),
@@ -3582,8 +3599,11 @@ bind('import-data-file', 'change', async (event) => {
       showToast('Could not restore this backup. Check available browser storage.', 'error');
       return;
     }
-    const memoriesSynced = await syncRestoredMemories(Array.isArray(values.memories) ? values.memories : []);
-    if (!memoriesSynced) return;
+    if (!memoryPlan.sync && preservedMemories !== null) storage.set('memories', preservedMemories);
+    if (memoryPlan.sync) {
+      const memoriesSynced = await syncRestoredMemories(values.memories, { replace: memoryPlan.replace });
+      if (!memoriesSynced) return;
+    }
     showToast('Backup restored. Reloading your workspace…', 'success');
     window.setTimeout(() => window.location.reload(), 700);
   } catch (error) { showToast(error?.message || 'Could not read this backup.'); }
